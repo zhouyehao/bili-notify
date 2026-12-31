@@ -4,7 +4,7 @@ import os
 import sys
 
 APP_NAME = "监控室的老大爷"
-VERSION = "1.4.8"
+VERSION = "1.4.9"
 
 
 def _base_dir():

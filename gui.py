@@ -419,6 +419,8 @@ class GuiShell:
             box0.place(x=bx, y=by, width=bw, height=bh)
             box0.lift()
             box0.configure(highlightbackground=COL["blue"], highlightthickness=2)
+            box0.update_idletasks()
+            inner.update_idletasks()
         except tk.TclError:
             return
         self._drag = {
@@ -443,6 +445,9 @@ class GuiShell:
             px = max(0, min(px, max(0, d["inner_w"] - d["bw"])))
             py = max(0, min(py, max(0, d["inner_h"] - d["bh"])))
             box.place_configure(x=px, y=py)
+            # 立即重绘，避免 Windows 下 place 移动控件留下残影（拖影）
+            box.update_idletasks()
+            self.live_inner.update_idletasks()
         except tk.TclError:
             return
         if not d["moved"] and abs(event.x_root - d["x"]) < 4 and abs(event.y_root - d["y"]) < 4:
