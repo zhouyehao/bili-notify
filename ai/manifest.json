@@ -1,0 +1,120 @@
+{
+  "name": "BiliNotify",
+  "description": "B站 UP 主（小缘/hanser/三无）开播下播、投稿、动态 + 毛怪俱乐部 hanserLIVE 帖子 监控并推送 QQ 的本地程序。控制 API 仅监听 127.0.0.1，供其他 AI Agent 或脚本查询状态、改配置、发测试消息、看日志、排障。",
+  "auth": {
+    "type": "none_or_header",
+    "note": "若 config.json 的 control.token 非空，请求需带 X-API-Token: <token> 或 ?token=<token>；留空则本机免鉴权。"
+  },
+  "tools": [
+    {
+      "name": "get_status",
+      "description": "获取程序运行状态：监控是否在跑、各 UP 当前是否直播、最近轮询时间、推送成功/失败计数、各数据源最近错误、QQ 协议端(LLBot)在线与登录信息、日志文件路径。",
+      "method": "GET",
+      "path": "/status",
+      "params": {}
+    },
+    {
+      "name": "get_manifest",
+      "description": "获取本工具清单（AI Agent 首次接入可先调用它了解可用能力）。",
+      "method": "GET",
+      "path": "/ai/manifest",
+      "params": {}
+    },
+    {
+      "name": "get_config",
+      "description": "读取当前配置（监控对象、推送目标、轮询间隔、控制端口等）。",
+      "method": "GET",
+      "path": "/config",
+      "params": {}
+    },
+    {
+      "name": "patch_config",
+      "description": "部分更新配置（深合并，热生效并落盘 config.json）。例如追加推送好友/群、修改轮询间隔、增删监控 UP。",
+      "method": "POST",
+      "path": "/config",
+      "params": {
+        "type": "object",
+        "description": "任意合法的 config 子集，例如 {\"push\":{\"group_targets\":[123456]}} 或 {\"interval_live\":30}",
+        "properties": {
+          "push": {"type": "object", "properties": {
+            "private_targets": {"type": "array", "items": {"type": "integer"}},
+            "group_targets": {"type": "array", "items": {"type": "integer"}},
+            "access_token": {"type": "string"}
+          }},
+          "interval_live": {"type": "integer", "description": "开播检查间隔秒，默认 60"},
+          "interval_content": {"type": "integer", "description": "投稿/动态/帖子检查间隔秒，默认 180"}
+        }
+      }
+    },
+    {
+      "name": "test_push",
+      "description": "立即向所有配置的好友/群发送一条测试消息，用于验证 QQ 通道。",
+      "method": "POST",
+      "path": "/test-push",
+      "params": {"type": "object", "properties": {"text": {"type": "string", "description": "可选，自定义消息文本"}}}
+    },
+    {
+      "name": "poll_now",
+      "description": "立即同步执行一轮检查（直播+投稿+动态+毛怪帖子），返回摘要。可能耗时 30~90 秒（含防风控间隔）。",
+      "method": "POST",
+      "path": "/poll",
+      "params": {"type": "object", "properties": {"content": {"type": "boolean", "default": true, "description": "false 则只查直播状态"}}}
+    },
+    {
+      "name": "reset_baseline",
+      "description": "清空去重状态 state.json；下一轮只建立基线，不推送历史内容。用于“彻底重新开始/状态异常”时。",
+      "method": "POST",
+      "path": "/baseline/reset",
+      "params": {}
+    },
+    {
+      "name": "get_state",
+      "description": "读取去重状态 state.json（各 UP 已知投稿时间戳、动态 ID、毛怪帖子 ID、直播状态）。",
+      "method": "GET",
+      "path": "/state",
+      "params": {}
+    },
+    {
+      "name": "get_logs",
+      "description": "读取日志末尾若干行。source=app 为程序日志（启动、API、推送、错误堆栈）；monitor 为轮询/推送明细；llbot 为 QQ 协议端日志。",
+      "method": "GET",
+      "path": "/logs",
+      "params": {"source": {"type": "string", "enum": ["app", "monitor", "llbot"], "default": "app"}, "lines": {"type": "integer", "default": 100}}
+    },
+    {
+      "name": "probe_sources",
+      "description": "实时探测各数据源（直播/投稿/动态/毛怪）是否可达并返回样例，用于判断 B 站风控或站点改版。可指定 mid 只测某个 UP。",
+      "method": "POST",
+      "path": "/probe",
+      "params": {"type": "object", "properties": {"mid": {"type": "integer"}, "maoguai_uid": {"type": "integer"}}}
+    },
+    {
+      "name": "qqbot_status",
+      "description": "查看 QQ 协议端 LLBot 状态：OneBot 是否在线、登录的 QQ 号与昵称、WebUI 是否可达。",
+      "method": "GET",
+      "path": "/qqbot/status",
+      "params": {}
+    },
+    {
+      "name": "qqbot_start",
+      "description": "启动 QQ 协议端（若已运行则直接返回 already_running）；启动后可轮询 /qqbot/status 等待登录成功。",
+      "method": "POST",
+      "path": "/qqbot/start",
+      "params": {"type": "object", "properties": {"wait": {"type": "integer", "default": 75}}}
+    },
+    {
+      "name": "qqbot_stop",
+      "description": "停止由本程序拉起的 QQ 协议端（外部手动启动的不会被停）。",
+      "method": "POST",
+      "path": "/qqbot/stop",
+      "params": {}
+    },
+    {
+      "name": "shutdown",
+      "description": "优雅停止 BiliNotify 主程序。",
+      "method": "POST",
+      "path": "/shutdown",
+      "params": {}
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+# 运行时私有文件（含 QQ 号、令牌、状态）
+config.json
+state.json
+*.tmp
+logs/
+qqbot/
+token.txt
+auth_token.txt
+onebot_token.txt
+
+# 构建产物
+dist/
+build/
+*.spec
+BiliMonitor.exe
+__pycache__/
+*.pyc
+
+# 其他
+.venv/
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store

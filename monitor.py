@@ -1,0 +1,348 @@
+# -*- coding: utf-8 -*-
+"""监控核心：轮询 B 站 3 位 UP（开播/下播/投稿/动态）+ 毛怪俱乐部 hanserLIVE 帖子，去重后推送 QQ。
+
+可独立运行，也被 app.py 作为模块调用（app.py 负责常驻、日志、控制 API 与 QQ 协议端拉起）。
+"""
+import json
+import logging
+import os
+import random
+import threading
+import time
+
+from notify import Notifier
+from paths import BASE_DIR, STATE_FILE
+from sources import fetch_dynamics, fetch_live, fetch_maoguai, fetch_videos
+
+LOG = logging.getLogger("monitor")
+
+
+def load_json(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def save_json(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def fmt_duration(sec):
+    sec = max(0, int(sec))
+    h, m = sec // 3600, (sec % 3600) // 60
+    if h:
+        return "%d 小时 %d 分钟" % (h, m)
+    return "%d 分钟" % m
+
+
+def clip(text, n):
+    text = " ".join((text or "").split())
+    return text if len(text) <= n else text[:n] + "…"
+
+
+class Monitor:
+    def __init__(self, cfg, dry_run=False, state_file=STATE_FILE):
+        self.cfg = cfg
+        self.dry_run = bool(dry_run)
+        self.state_file = state_file
+        self.state = load_json(self.state_file, {})
+        if not isinstance(self.state, dict):
+            self.state = {}
+        self.notifier = Notifier(cfg.get("push") or {}, dry_run=self.dry_run)
+        self.first_run = not self.state.get("initialized")
+        self._lock = threading.RLock()
+        self._cache_lock = threading.Lock()
+        self._live_cache = {}
+        self._stats_cache = {}
+        self._updated_at = int(self.state.get("updated_at") or 0)
+        self._wake_live = threading.Event()
+        self._wake_content = threading.Event()
+        self.started_at = int(time.time())
+        self.stats = {
+            "last_live_poll": 0,
+            "last_content_poll": 0,
+            "last_push_ts": 0,
+            "push_ok": 0,
+            "push_fail": 0,
+            "live_polls": 0,
+            "content_polls": 0,
+            "source_errors": {},  # 来源 -> 最近一次错误
+        }
+        self.running = False
+
+    # ---------------- 推送 ----------------
+    def emit(self, text, kind):
+        errs = self.notifier.send_text(text)
+        self.stats["last_push_ts"] = int(time.time())
+        if errs:
+            self.stats["push_fail"] += 1
+            LOG.error("推送失败[%s]: %s", kind, "; ".join(errs))
+        else:
+            self.stats["push_ok"] += 1
+            LOG.info("已推送[%s]: %s", kind, text.replace("\n", " | "))
+        self._cache_stats()
+
+    def _source_ok(self, key):
+        self.stats["source_errors"].pop(key, None)
+
+    def _source_err(self, key, msg):
+        self.stats["source_errors"][key] = {"ts": int(time.time()), "error": msg}
+
+    def _cache_live(self, mid, name, st):
+        with self._cache_lock:
+            self._live_cache[str(mid)] = {
+                "name": name, "live": bool((st or {}).get("live")),
+                "title": (st or {}).get("title") or "", "since": (st or {}).get("since") or 0,
+            }
+
+    def _cache_stats(self):
+        with self._cache_lock:
+            self._stats_cache = json.loads(json.dumps(self.stats, ensure_ascii=False))
+            self._updated_at = int(self.state.get("updated_at") or self._updated_at or 0)
+
+    # ---------------- 直播状态 ----------------
+    def check_live(self):
+        with self._lock:
+            self._check_live_locked()
+
+    def _check_live_locked(self):
+        live_state = self.state.setdefault("live", {})
+        for u in self.cfg["bilibili"]["users"]:
+            mid, name = str(u["mid"]), u["name"]
+            info = fetch_live(mid)
+            if "error" in info:
+                self._source_err("live:%s" % name, info["error"])
+                LOG.warning("直播状态获取失败 %s(%s): %s", name, mid, info["error"])
+                continue
+            self._source_ok("live:%s" % name)
+            prev = live_state.get(mid) or {"live": 0, "since": 0, "title": ""}
+            now_live = info["live"]
+            title = info["title"]
+            room_url = info.get("url") or "https://live.bilibili.com/%s" % info.get("roomid")
+            if self.first_run:
+                live_state[mid] = {"live": now_live, "since": int(time.time()) if now_live else 0,
+                                   "title": title}
+                LOG.info("基线[直播] %s: live=%s title=%s", name, now_live, title)
+            elif now_live == 1 and int(prev.get("live") or 0) == 0:
+                live_state[mid] = {"live": 1, "since": int(time.time()), "title": title}
+                self.emit("【开播】%s 开播了\n标题：%s\n直播间：%s" % (name, title or "（无标题）", room_url),
+                          "live_on")
+            elif now_live == 0 and int(prev.get("live") or 0) == 1:
+                since = int(prev.get("since") or 0)
+                dur = ("直播时长约 %s\n" % fmt_duration(time.time() - since)) if since else ""
+                live_state[mid] = {"live": 0, "since": 0, "title": title}
+                self.emit("【下播】%s 下播了\n%s直播间：%s" % (name, dur, room_url), "live_off")
+            else:
+                live_state[mid] = {"live": now_live, "since": prev.get("since", 0), "title": title}
+            self._cache_live(mid, name, live_state[mid])
+            time.sleep(2.5)
+        self.stats["last_live_poll"] = int(time.time())
+        self.stats["live_polls"] += 1
+        self._cache_stats()
+
+    # ---------------- 投稿 / 动态 / 帖子 ----------------
+    def check_content(self):
+        with self._lock:
+            self._check_content_locked()
+
+    def _check_content_locked(self):
+        for u in self.cfg["bilibili"]["users"]:
+            mid, name = str(u["mid"]), u["name"]
+            self._check_videos(mid, name)
+            time.sleep(5)
+            self._check_dynamics(mid, name)
+            time.sleep(5)
+        self._check_maoguai()
+        save_json(self.state_file, self.state)
+        self.stats["last_content_poll"] = int(time.time())
+        self.stats["content_polls"] += 1
+        self._cache_stats()
+
+    def _check_videos(self, mid, name):
+        vids = self.state.setdefault("videos", {})
+        res = fetch_videos(mid)
+        if isinstance(res, dict) and "error" in res:
+            self._source_err("video:%s" % name, res["error"])
+            LOG.warning("投稿获取失败 %s(%s): %s", name, mid, res["error"])
+            return
+        if not res:
+            return
+        self._source_ok("video:%s" % name)
+        newest = max(x["pubdate"] for x in res)
+        last = vids.get(mid)
+        if self.first_run or last is None:
+            vids[mid] = newest
+            LOG.info("基线[投稿] %s: 最新 %s", name, clip(next(x["title"] for x in res if x["pubdate"] == newest), 40))
+            return
+        fresh = sorted([x for x in res if x["pubdate"] > last], key=lambda x: x["pubdate"])
+        for x in fresh:
+            self.emit("【新投稿】%s\n标题：%s\nhttps://www.bilibili.com/video/%s"
+                      % (name, x["title"], x["bvid"]), "video")
+            time.sleep(1.0)
+        if fresh:
+            vids[mid] = max(x["pubdate"] for x in fresh)
+
+    def _check_dynamics(self, mid, name):
+        seen_map = self.state.setdefault("dyn_seen", {})
+        res = fetch_dynamics(mid)
+        if isinstance(res, dict) and "error" in res:
+            self._source_err("dynamic:%s" % name, res["error"])
+            LOG.warning("动态获取失败 %s(%s): %s", name, mid, res["error"])
+            return
+        if not res:
+            return
+        self._source_ok("dynamic:%s" % name)
+        seen = seen_map.get(mid) or []
+        if self.first_run or not seen:
+            seen_map[mid] = [x["id"] for x in res][:40]
+            LOG.info("基线[动态] %s: 最新 %s", name, clip(res[0]["text"], 40))
+            return
+        fresh = [x for x in res if x["id"] not in seen and x["id"]]
+        for x in sorted(fresh, key=lambda x: x["ts"]):
+            self.emit("【新动态】%s\n%s\n%s" % (name, clip(x["text"], 120) or "（无文字，点开看）", x["url"]),
+                      "dynamic")
+            time.sleep(1.0)
+        if fresh:
+            seen_map[mid] = ([x["id"] for x in res] + seen)[:40]
+
+    def _check_maoguai(self):
+        m = self.cfg["maoguai"]
+        res = fetch_maoguai(m.get("uid", 1), size=10)
+        if isinstance(res, dict) and "error" in res:
+            self._source_err("maoguai", res["error"])
+            LOG.warning("毛怪帖子获取失败: %s", res["error"])
+            return
+        if not res:
+            return
+        self._source_ok("maoguai")
+        seen = self.state.get("maoguai_seen") or []
+        if self.first_run or not seen:
+            self.state["maoguai_seen"] = [x["id"] for x in res][:40]
+            LOG.info("基线[毛怪] %s: 最新 %s", m.get("name", "hanserLIVE"), clip(res[0]["title"], 40))
+            return
+        fresh = [x for x in res if x["id"] not in seen]
+        for x in sorted(fresh, key=lambda x: x["id"]):
+            body = clip(x["content"], 100) if x["content"] and x["content"] != "RT" else ""
+            text = "【毛怪帖子】%s\n标题：%s" % (m.get("name", "hanserLIVE"), x["title"] or "（无标题）")
+            if body:
+                text += "\n内容：%s" % body
+            text += "\n%s" % x["url"]
+            self.emit(text, "maoguai")
+            time.sleep(1.0)
+        if fresh:
+            self.state["maoguai_seen"] = ([x["id"] for x in res] + seen)[:40]
+
+    # ---------------- 轮询控制 ----------------
+    def poll_now(self, include_content=True):
+        """立即执行一轮检查（同步返回摘要）。"""
+        with self._lock:
+            self._check_live_locked()
+            if include_content:
+                self._check_content_locked()
+            self.state["initialized"] = True
+            self.state["updated_at"] = int(time.time())
+            save_json(self.state_file, self.state)
+            self.first_run = False
+            self._cache_stats()
+            return self.summary()
+
+    def run_once(self, include_content=True):
+        return self.poll_now(include_content=include_content)
+
+    def run_forever(self, stop_event=None):
+        stop_event = stop_event or threading.Event()
+        cfg = self.cfg
+        LOG.info("监控启动：%d 位 UP，推送目标 %s", len(cfg["bilibili"]["users"]),
+                 self.notifier.targets_desc())
+        self.running = True
+        last_live = last_content = 0.0
+        try:
+            while not stop_event.is_set():
+                now = time.time()
+                try:
+                    with self._lock:
+                        if now - last_live >= self.cfg.get("interval_live", 60) or self._wake_live.is_set():
+                            self._wake_live.clear()
+                            self._check_live_locked()
+                            last_live = time.time() + random.uniform(0, 6)
+                        if now - last_content >= self.cfg.get("interval_content", 180) or self._wake_content.is_set():
+                            self._wake_content.clear()
+                            self._check_content_locked()
+                            last_content = time.time() + random.uniform(0, 15)
+                        if self.first_run:
+                            self.state["initialized"] = True
+                            self.state["updated_at"] = int(time.time())
+                            save_json(self.state_file, self.state)
+                            self.first_run = False
+                        self._cache_stats()
+                except Exception as e:  # noqa: BLE001
+                    LOG.exception("轮询异常: %r", e)
+                stop_event.wait(1.0)
+        finally:
+            self.running = False
+            LOG.info("监控循环已停止")
+
+    def request_poll(self, content=False):
+        """异步触发下一轮立即检查。"""
+        self._wake_live.set()
+        if content:
+            self._wake_content.set()
+
+    # ---------------- 配置 / 状态 ----------------
+    def apply_config(self, new_cfg):
+        # 故意不加 self._lock：轮询持锁期间也要能热更新配置（属性赋值本身是原子的）
+        self.cfg = new_cfg
+        self.notifier = Notifier(new_cfg.get("push") or {}, dry_run=self.dry_run)
+        self._cache_stats()
+        LOG.info("配置热更新：推送目标 %s", self.notifier.targets_desc())
+
+    def reset_baseline(self):
+        with self._lock:
+            self.state = {}
+            self.first_run = True
+            save_json(self.state_file, self.state)
+            LOG.info("已清空去重状态，下轮将重新建立基线（不推送历史内容）")
+            return self.summary()
+
+    def snapshot_state(self):
+        if self._lock.acquire(timeout=0.3):
+            try:
+                return json.loads(json.dumps(self.state, ensure_ascii=False))
+            finally:
+                self._lock.release()
+        return load_json(self.state_file, {})
+
+    def summary(self):
+        """非阻塞摘要：读取缓存，不等待正在进行的轮询。"""
+        with self._cache_lock:
+            live_cache = json.loads(json.dumps(self._live_cache, ensure_ascii=False))
+            stats = json.loads(json.dumps(self._stats_cache, ensure_ascii=False)) if self._stats_cache else {}
+            updated_at = self._updated_at
+        users = (self.cfg.get("bilibili") or {}).get("users") or []
+        live_now = {}
+        for u in users:
+            mid = str(u["mid"])
+            c = live_cache.get(mid) or {}
+            live_now[u["name"]] = {
+                "mid": u["mid"], "room_id": u.get("room_id"),
+                "live": bool(c.get("live")), "title": c.get("title") or "",
+                "since": c.get("since") or 0,
+            }
+        try:
+            targets = self.notifier.targets_desc()
+        except Exception:  # noqa: BLE001
+            targets = ""
+        return {
+            "running": bool(self.running),
+            "first_run": bool(self.first_run),
+            "dry_run": bool(self.dry_run),
+            "targets": targets,
+            "live_now": live_now,
+            "stats": stats,
+            "updated_at": updated_at,
+        }
