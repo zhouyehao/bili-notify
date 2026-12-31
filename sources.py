@@ -101,23 +101,53 @@ def fetch_videos(mid, ps=8):
 
 # ---------- B站 新动态 ----------
 def fetch_dynamics(mid, limit=6):
-    """返回 [{"id","ts","text","url"}]，新→旧；失败返回 {"error":...}。风控偶发空列表，重试一次。"""
-    last_err = "unknown"
+    """返回 [{"id","ts","text","url"}]，新→旧；失败返回 {"error":...}。
+
+    两个接口都试并合并去重：
+      - polymer feed/space：带时间戳、含视频投稿动态，但经常被风控静默（code=0 但 items=[]）
+      - opus feed/space：图文动态专用，目前很稳定，但没有时间戳、不含视频动态
+    """
+    last_err = "动态列表为空（可能被风控静默，稍后重试）"
     for attempt in range(2):
-        res = _fetch_dynamics_once(mid, limit)
-        if isinstance(res, list):
-            return res
-        last_err = res.get("error") or "unknown"
+        got = {}
+        res_a = _fetch_dynamics_polymer(mid, 12)
+        if isinstance(res_a, dict):
+            last_err = res_a.get("error") or last_err
+        else:
+            for x in res_a:
+                if x.get("id"):
+                    got[x["id"]] = x
+        res_b = _fetch_dynamics_opus(mid, 20)
+        if isinstance(res_b, dict):
+            if not got:
+                last_err = res_b.get("error") or last_err
+        else:
+            for x in res_b:
+                old = got.get(x["id"])
+                if old is None:
+                    got[x["id"]] = x
+                elif not old.get("text") and x.get("text"):
+                    old["text"] = x["text"]
+        if got:
+            items = sorted(got.values(), key=lambda x: _id_num(x.get("id")), reverse=True)
+            return items[:limit]
         if attempt == 0:
-            time.sleep(8)
+            time.sleep(6)
     return {"error": last_err}
 
 
-def _fetch_dynamics_once(mid, limit=6):
+def _id_num(v):
+    try:
+        return int(str(v or "").strip() or 0)
+    except ValueError:
+        return 0
+
+
+def _fetch_dynamics_polymer(mid, limit=12):
     try:
         d = _bili.signed_get(
             "https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space",
-            {"host_mid": mid, "features": "itemOpusStyle"},
+            {"host_mid": mid, "offset": "", "timezone_offset": -480, "features": "itemOpusStyle"},
             referer="https://space.bilibili.com/%s/dynamic" % mid)
         if d.get("code") != 0:
             return {"error": "code=%s %s" % (d.get("code"), d.get("message"))}
@@ -153,6 +183,34 @@ def _fetch_dynamics_once(mid, limit=6):
                 "ts": int(author.get("pub_ts") or 0),
                 "text": text,
                 "url": url,
+            })
+        return out
+    except Exception as e:  # noqa: BLE001
+        return {"error": repr(e)}
+
+
+def _fetch_dynamics_opus(mid, limit=20):
+    """图文动态列表（opus feed），稳定但无时间戳、不含视频投稿动态。"""
+    try:
+        d = _bili.get_json(
+            "https://api.bilibili.com/x/polymer/web-dynamic/v1/opus/feed/space"
+            "?host_mid=%s&page=1&type=all" % mid,
+            referer="https://space.bilibili.com/%s/dynamic" % mid)
+        if d.get("code") != 0:
+            return {"error": "code=%s %s" % (d.get("code"), d.get("message"))}
+        items = (d.get("data") or {}).get("items") or []
+        if not items:
+            return {"error": "动态列表为空（可能被风控静默，稍后重试）"}
+        out = []
+        for it in items[:limit]:
+            oid = str(it.get("opus_id") or it.get("id") or "").strip()
+            if not oid:
+                continue
+            out.append({
+                "id": oid,
+                "ts": 0,
+                "text": (it.get("content") or "").strip(),
+                "url": "https://www.bilibili.com/opus/%s" % oid,
             })
         return out
     except Exception as e:  # noqa: BLE001

@@ -195,7 +195,18 @@ class Monitor:
     def _check_content_locked(self):
         bcfg = self.cfg.get("bilibili") or {}
         mcfg = self.cfg.get("maoguai") or {}
-        for u in bcfg.get("users") or []:
+        users = list(bcfg.get("users") or [])
+        vids_map = self.state.get("videos") or {}
+        seen_map = self.state.get("dyn_seen") or {}
+        wv, wd = bcfg.get("watch_videos", True), bcfg.get("watch_dynamics", True)
+
+        def _no_baseline(u):
+            mid = str(u["mid"])
+            return (wv and mid not in vids_map) or (wd and mid not in seen_map)
+
+        # 刚加的账号（还没建基线）优先查，避免等待期间发的内容被基线吞掉
+        users.sort(key=lambda u: 0 if _no_baseline(u) else 1)
+        for u in users:
             mid, name = str(u["mid"]), u["name"]
             if bcfg.get("watch_videos", True):
                 self._check_videos(mid, name)
@@ -250,7 +261,7 @@ class Monitor:
             LOG.info("基线[动态] %s: 最新 %s", name, clip(res[0]["text"], 40))
             return
         fresh = [x for x in res if x["id"] not in seen and x["id"]]
-        for x in sorted(fresh, key=lambda x: x["ts"]):
+        for x in sorted(fresh, key=lambda x: (int(x.get("ts") or 0), int(x.get("id") or 0))):
             self.emit("【新动态】%s\n%s\n%s" % (name, clip(x["text"], 120) or "（无文字，点开看）", x["url"]),
                       "dynamic")
             time.sleep(1.0)
@@ -363,8 +374,8 @@ class Monitor:
         if added:
             # 新加的 UP 首轮静默建基线（正在直播也不推“开播”，历史投稿/动态不补推）
             self._baseline_mids |= added
-            LOG.info("新增监控 UP：%s（首轮静默建基线）", ", ".join(sorted(added)))
-            self.request_poll(content=False)
+            LOG.info("新增监控 UP：%s（立即静默建基线：直播/投稿/动态）", ", ".join(sorted(added)))
+            self.request_poll(content=True)
         if removed:
             self._baseline_mids -= removed
             LOG.info("移除监控 UP：%s", ", ".join(sorted(removed)))

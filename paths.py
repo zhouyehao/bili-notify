@@ -4,7 +4,7 @@ import os
 import sys
 
 APP_NAME = "BiliNotify"
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 
 
 def _base_dir():
