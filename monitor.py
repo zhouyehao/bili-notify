@@ -74,6 +74,7 @@ class Monitor:
             "source_errors": {},  # 来源 -> 最近一次错误
         }
         self.running = False
+        self.pause = False
 
     # ---------------- 推送 ----------------
     def emit(self, text, kind):
@@ -98,6 +99,10 @@ class Monitor:
             self._live_cache[str(mid)] = {
                 "name": name, "live": bool((st or {}).get("live")),
                 "title": (st or {}).get("title") or "", "since": (st or {}).get("since") or 0,
+                "online": (st or {}).get("online") or 0, "area": (st or {}).get("area") or "",
+                "url": (st or {}).get("url") or "", "cover": (st or {}).get("cover") or "",
+                "room_id": (st or {}).get("room_id") or "",
+                "round": bool((st or {}).get("round")),
             }
 
     def _cache_stats(self):
@@ -106,44 +111,77 @@ class Monitor:
             self._updated_at = int(self.state.get("updated_at") or self._updated_at or 0)
 
     # ---------------- 直播状态 ----------------
-    def check_live(self):
+    def check_live(self, only_live=False):
         with self._lock:
-            self._check_live_locked()
+            self._check_live_locked(only_live=only_live)
 
-    def _check_live_locked(self):
+    def _check_live_locked(self, only_live=False, quiet=False):
+        """直播检测。
+
+        - only_live=False：检测全部 UP（开播检测，所有人）
+        - only_live=True ：只复查当前处于开播中的人（下播检测，频率更高）
+        """
         live_state = self.state.setdefault("live", {})
         for u in self.cfg["bilibili"]["users"]:
             mid, name = str(u["mid"]), u["name"]
-            info = fetch_live(mid)
+            prev = live_state.get(mid) or {"live": 0, "since": 0, "title": ""}
+            if only_live and int(prev.get("live") or 0) != 1:
+                continue
+            info = fetch_live(mid, room_id=u.get("room_id"))
             if "error" in info:
                 self._source_err("live:%s" % name, info["error"])
                 LOG.warning("直播状态获取失败 %s(%s): %s", name, mid, info["error"])
                 continue
             self._source_ok("live:%s" % name)
-            prev = live_state.get(mid) or {"live": 0, "since": 0, "title": ""}
             now_live = info["live"]
             title = info["title"]
             room_url = info.get("url") or "https://live.bilibili.com/%s" % info.get("roomid")
             if self.first_run:
                 live_state[mid] = {"live": now_live, "since": int(time.time()) if now_live else 0,
-                                   "title": title}
-                LOG.info("基线[直播] %s: live=%s title=%s", name, now_live, title)
+                                   "title": title, "online": info.get("online") or 0,
+                                   "area": info.get("area") or "", "url": room_url,
+                                   "cover": info.get("cover") or "", "room_id": info.get("roomid") or "",
+                                   "round": bool(info.get("round"))}
+                if not quiet:
+                    LOG.info("基线[直播] %s: live=%s title=%s", name, now_live, title)
             elif now_live == 1 and int(prev.get("live") or 0) == 0:
-                live_state[mid] = {"live": 1, "since": int(time.time()), "title": title}
-                self.emit("【开播】%s 开播了\n标题：%s\n直播间：%s" % (name, title or "（无标题）", room_url),
+                now = int(time.time())
+                live_state[mid] = {"live": 1, "since": now, "title": title,
+                                   "online": info.get("online") or 0, "area": info.get("area") or "",
+                                   "url": room_url, "cover": info.get("cover") or "",
+                                   "room_id": info.get("roomid") or "", "round": False}
+                extra = []
+                if info.get("area"):
+                    extra.append("分区：%s" % info["area"])
+                self.emit("【开播】%s 开播了\n标题：%s\n%s直播间：%s"
+                          % (name, title or "（无标题）", ("\n".join(extra) + "\n") if extra else "", room_url),
                           "live_on")
             elif now_live == 0 and int(prev.get("live") or 0) == 1:
                 since = int(prev.get("since") or 0)
                 dur = ("直播时长约 %s\n" % fmt_duration(time.time() - since)) if since else ""
-                live_state[mid] = {"live": 0, "since": 0, "title": title}
+                live_state[mid] = {"live": 0, "since": 0, "title": title, "online": 0,
+                                   "area": info.get("area") or "", "url": room_url,
+                                   "cover": info.get("cover") or "", "room_id": info.get("roomid") or "",
+                                   "round": bool(info.get("round"))}
                 self.emit("【下播】%s 下播了\n%s直播间：%s" % (name, dur, room_url), "live_off")
             else:
-                live_state[mid] = {"live": now_live, "since": prev.get("since", 0), "title": title}
+                live_state[mid] = {"live": now_live, "since": (prev.get("since", 0) if now_live else 0), "title": title,
+                                   "online": info.get("online") or 0, "area": info.get("area") or "",
+                                   "url": room_url, "cover": info.get("cover") or "",
+                                   "room_id": info.get("roomid") or "",
+                                   "round": bool(info.get("round"))}
             self._cache_live(mid, name, live_state[mid])
-            time.sleep(2.5)
-        self.stats["last_live_poll"] = int(time.time())
-        self.stats["live_polls"] += 1
+            time.sleep(2.5 if not quiet else 1.0)
+        if not quiet:
+            self.stats["last_live_poll"] = int(time.time())
+            self.stats["live_polls"] += 1
         self._cache_stats()
+
+    def any_live(self):
+        try:
+            return any(int(v.get("live") or 0) == 1 for v in (self.state.get("live") or {}).values())
+        except Exception:  # noqa: BLE001
+            return False
 
     # ---------------- 投稿 / 动态 / 帖子 ----------------
     def check_content(self):
@@ -151,13 +189,18 @@ class Monitor:
             self._check_content_locked()
 
     def _check_content_locked(self):
-        for u in self.cfg["bilibili"]["users"]:
+        bcfg = self.cfg.get("bilibili") or {}
+        mcfg = self.cfg.get("maoguai") or {}
+        for u in bcfg.get("users") or []:
             mid, name = str(u["mid"]), u["name"]
-            self._check_videos(mid, name)
-            time.sleep(5)
-            self._check_dynamics(mid, name)
-            time.sleep(5)
-        self._check_maoguai()
+            if bcfg.get("watch_videos", True):
+                self._check_videos(mid, name)
+                time.sleep(5)
+            if bcfg.get("watch_dynamics", True):
+                self._check_dynamics(mid, name)
+                time.sleep(5)
+        if mcfg.get("enabled", True):
+            self._check_maoguai()
         save_json(self.state_file, self.state)
         self.stats["last_content_poll"] = int(time.time())
         self.stats["content_polls"] += 1
@@ -260,16 +303,27 @@ class Monitor:
         LOG.info("监控启动：%d 位 UP，推送目标 %s", len(cfg["bilibili"]["users"]),
                  self.notifier.targets_desc())
         self.running = True
-        last_live = last_content = 0.0
+        last_live = last_live_active = last_content = 0.0
         try:
             while not stop_event.is_set():
+                if self.pause:
+                    stop_event.wait(0.5)
+                    continue
                 now = time.time()
                 try:
                     with self._lock:
+                        # 1) 开播检测：低频扫所有人
                         if now - last_live >= self.cfg.get("interval_live", 60) or self._wake_live.is_set():
                             self._wake_live.clear()
                             self._check_live_locked()
                             last_live = time.time() + random.uniform(0, 6)
+                            last_live_active = time.time()
+                        # 2) 下播检测：只对开播中的人高频复查
+                        elif self.any_live() and now - last_live_active >= self.cfg.get(
+                                "interval_live_active", 30) and not self.first_run:
+                            self._check_live_locked(only_live=True, quiet=True)
+                            last_live_active = time.time() + random.uniform(0, 4)
+                        # 3) 内容检测
                         if now - last_content >= self.cfg.get("interval_content", 180) or self._wake_content.is_set():
                             self._wake_content.clear()
                             self._check_content_locked()
@@ -332,6 +386,10 @@ class Monitor:
                 "mid": u["mid"], "room_id": u.get("room_id"),
                 "live": bool(c.get("live")), "title": c.get("title") or "",
                 "since": c.get("since") or 0,
+                "online": c.get("online") or 0, "area": c.get("area") or "",
+                "url": c.get("url") or ("https://live.bilibili.com/%s" % (u.get("room_id") or "")),
+                "cover": c.get("cover") or "",
+                "round": bool(c.get("round")),
             }
         try:
             targets = self.notifier.targets_desc()

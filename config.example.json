@@ -4,25 +4,20 @@
       {"name": "小缘", "mid": 5055, "room_id": 263605},
       {"name": "hanser", "mid": 11073, "room_id": 48743},
       {"name": "三无", "mid": 284120, "room_id": 544622}
-    ]
+    ],
+    "watch_videos": true,
+    "watch_dynamics": true
   },
-  "maoguai": {"uid": 1, "name": "hanserLIVE"},
+  "maoguai": {"uid": 1, "name": "hanserLIVE", "enabled": true},
   "push": {
     "onebot_http": "http://127.0.0.1:3000",
     "access_token": "",
     "private_targets": [],
     "group_targets": []
   },
-  "control": {
-    "host": "127.0.0.1",
-    "port": 8790,
-    "token": ""
-  },
-  "qqbot": {
-    "enabled": true,
-    "dir": "../qqbot/llbot-cli",
-    "webui_http": "http://127.0.0.1:3080"
-  },
   "interval_live": 60,
-  "interval_content": 180
+  "interval_live_active": 30,
+  "interval_content": 180,
+  "control": {"host": "127.0.0.1", "port": 8790, "token": ""},
+  "qqbot": {"enabled": true, "dir": "../qqbot/llbot-cli", "webui_http": "http://127.0.0.1:3080", "account": ""}
 }

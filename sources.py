@@ -20,8 +20,36 @@ def _maoguai_get(url, timeout=15):
 
 
 # ---------- B站 直播状态 ----------
-def fetch_live(mid):
-    """返回 {"live": 0/1, "title":..., "roomid":..., "url":...} 或 {"error":...}"""
+def fetch_live(mid, room_id=None):
+    """返回 {"live": 0/1, "title":..., "roomid":..., "url":..., "online":.., "area":.., "cover":..}
+    或 {"error":...}。
+
+    优先用直播间信息接口 room/v1/Room/get_info（带人气/分区/封面），
+    失败时退回更稳的 room/v1/Room/getRoomInfoOld（只含 liveStatus/title）。
+    """
+    if room_id:
+        try:
+            d = _bili.get_json(
+                "https://api.live.bilibili.com/room/v1/Room/get_info?room_id=%s" % room_id,
+                referer="https://live.bilibili.com/%s" % room_id)
+            if d.get("code") == 0 and isinstance(d.get("data"), dict):
+                data = d["data"]
+                rid = data.get("room_id") or room_id
+                raw = int(data.get("live_status") or 0)
+                return {
+                    "live": 1 if raw == 1 else 0,
+                    "round": raw == 2,
+                    "title": data.get("title") or "",
+                    "roomid": rid,
+                    "url": "https://live.bilibili.com/%s" % rid,
+                    "online": int(data.get("online") or 0),
+                    "area": " · ".join(x for x in (data.get("parent_area_name"),
+                                                   data.get("area_name")) if x),
+                    "cover": data.get("user_cover") or data.get("cover") or "",
+                    "attention": int(data.get("attention") or 0),
+                }
+        except Exception:  # noqa: BLE001
+            pass
     try:
         d = _bili.get_json(
             "https://api.live.bilibili.com/room/v1/Room/getRoomInfoOld?mid=%s" % mid,
@@ -29,11 +57,16 @@ def fetch_live(mid):
         if d.get("code") != 0:
             return {"error": "code=%s %s" % (d.get("code"), d.get("message"))}
         data = d.get("data") or {}
+        raw = int(data.get("liveStatus") or 0)
         return {
-            "live": int(data.get("liveStatus") or 0),
+            "live": 1 if raw == 1 else 0,
+            "round": raw == 2,
             "title": data.get("title") or "",
             "roomid": data.get("roomid"),
             "url": data.get("url") or ("https://live.bilibili.com/%s" % data.get("roomid")),
+            "online": int(data.get("online") or 0),
+            "area": "",
+            "cover": data.get("cover") or "",
         }
     except Exception as e:  # noqa: BLE001
         return {"error": repr(e)}

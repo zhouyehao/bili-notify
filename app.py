@@ -844,6 +844,85 @@ def _api_request(cfg, method, path, payload=None, timeout=15):
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
+def _banner(app):
+    cfg = app.cfg
+    LOG.info("=" * 60)
+    LOG.info("%s v%s 启动 | PID=%s | 目录=%s", APP_NAME, VERSION, os.getpid(), BASE_DIR)
+    LOG.info("监控对象: %s", ", ".join("%s(%s)" % (u["name"], u["mid"]) for u in cfg["bilibili"]["users"]))
+    LOG.info("推送目标: %s", app.monitor.notifier.targets_desc())
+    LOG.info("日志文件: %s", os.path.join(LOG_DIR, "app.log"))
+    LOG.info("=" * 60)
+
+
+def _ensure_qq_thread(app, logger=LOG):
+    """后台确保 QQ 协议端在线（未运行则拉起 LLBot），不阻塞主流程。"""
+    def _run():
+        if not app.llbot.onebot_alive():
+            logger.info("检测到 QQ 协议端未运行，正在尝试拉起 LLBot ...")
+            res = app.llbot.start()
+            if not res.get("started") and res.get("reason") not in ("already_running",):
+                logger.warning("QQ 协议端未就绪：%s（监控仍会运行，推送可能失败）", res)
+        else:
+            logger.info("QQ 协议端已在线")
+
+    threading.Thread(target=_run, name="ensure-qq", daemon=True).start()
+
+
+def cmd_gui(args):
+    """图形界面模式：启动监控 + 控制 API + 桌面窗口（tkinter，标准库）。"""
+    setup_logging(LOG_DIR, console=not getattr(sys, "frozen", False))
+    try:
+        import gui
+    except Exception as e:  # noqa: BLE001
+        LOG.error("图形界面不可用（当前 Python 缺少 tkinter）: %r", e)
+        print("当前 Python 缺少 tkinter，回退为命令行模式（run）。")
+        return cmd_run(argparse.Namespace(dry=False))
+    cfg = load_config()
+    if not cfg:
+        try:
+            import tkinter as tk
+            from tkinter import messagebox
+            r = tk.Tk()
+            r.withdraw()
+            messagebox.showerror(APP_NAME, "缺少或无法解析配置文件：\n%s" % config_path())
+            r.destroy()
+        except Exception:  # noqa: BLE001
+            pass
+        return 1
+    probs = validate_config(cfg)
+    if probs:
+        LOG.error("配置校验失败: %s", "; ".join(probs))
+        return 1
+    app = App(cfg, dry_run=getattr(args, "dry", False))
+    try:
+        start_control_server(app)
+    except OSError as e:
+        LOG.error("控制端口被占用（可能已有一个 %s 在运行）: %r", APP_NAME, e)
+        try:
+            import tkinter as tk
+            from tkinter import messagebox
+            r = tk.Tk()
+            r.withdraw()
+            messagebox.showwarning(APP_NAME, "已经有一个 %s 在运行（控制端口被占用）。\n"
+                                            "如需查看请打开它的窗口；如需重启，请先退出旧实例。" % APP_NAME)
+            r.destroy()
+        except Exception:  # noqa: BLE001
+            pass
+        return 2
+    _banner(app)
+    _ensure_qq_thread(app)
+    threading.Thread(target=app.monitor.run_forever, kwargs={"stop_event": app.stop_event},
+                     name="monitor-loop", daemon=True).start()
+    try:
+        gui.run_gui(app)
+    finally:
+        app.stop_event.set()
+        if app.http_server:
+            app.http_server.shutdown()
+        LOG.info("%s 已退出", APP_NAME)
+    return 0
+
+
 def cmd_run(args):
     setup_logging(LOG_DIR)
     try:
@@ -865,24 +944,8 @@ def cmd_run(args):
     except OSError as e:
         LOG.error("控制端口被占用（可能已有一个 %s 在运行）: %r", APP_NAME, e)
         return 2
-    LOG.info("=" * 60)
-    LOG.info("%s v%s 启动 | PID=%s | 目录=%s", APP_NAME, VERSION, os.getpid(), BASE_DIR)
-    LOG.info("监控对象: %s", ", ".join("%s(%s)" % (u["name"], u["mid"]) for u in cfg["bilibili"]["users"]))
-    LOG.info("推送目标: %s", config_app.monitor.notifier.targets_desc())
-    LOG.info("日志文件: %s", os.path.join(LOG_DIR, "app.log"))
-    LOG.info("=" * 60)
-
-    # QQ 协议端（LLBot）未运行则自动拉起（放到后台线程，避免阻塞监控启动）
-    def _ensure_qq():
-        if not config_app.llbot.onebot_alive():
-            LOG.info("检测到 QQ 协议端未运行，正在尝试拉起 LLBot ...")
-            res = config_app.llbot.start()
-            if not res.get("started") and res.get("reason") not in ("already_running",):
-                LOG.warning("QQ 协议端未就绪：%s（监控仍会运行，推送可能失败）", res)
-        else:
-            LOG.info("QQ 协议端已在线")
-
-    threading.Thread(target=_ensure_qq, name="ensure-qq", daemon=True).start()
+    _banner(config_app)
+    _ensure_qq_thread(config_app)
 
     interactive = False
     try:
@@ -1016,7 +1079,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog=APP_NAME, description="B站UP主 + 毛怪 hanserLIVE 监控推送 QQ")
     ap.add_argument("--version", action="version", version="%s %s" % (APP_NAME, VERSION))
     sub = ap.add_subparsers(dest="cmd")
-    p = sub.add_parser("run", help="常驻运行（默认）")
+    p = sub.add_parser("gui", help="图形界面（默认，双击 exe 即进入）")
+    p.add_argument("--dry", action="store_true")
+    p.set_defaults(func=cmd_gui)
+    p = sub.add_parser("run", help="命令行常驻运行")
     p.add_argument("--dry", action="store_true")
     p.set_defaults(func=cmd_run)
     p = sub.add_parser("once", help="只跑一轮")
@@ -1042,7 +1108,14 @@ def main(argv=None):
     p.set_defaults(func=cmd_setup)
 
     if not argv:
-        # 双击 exe 无参数 → 默认 run
+        # 双击 exe 无参数 → 优先进入图形界面；没有 tkinter 环境则回退命令行常驻
+        has_tk = True
+        try:
+            import tkinter  # noqa: F401
+        except Exception:  # noqa: BLE001
+            has_tk = False
+        if has_tk:
+            return cmd_gui(argparse.Namespace(dry=False))
         return cmd_run(argparse.Namespace(dry=False))
     # 兼容旧参数：--once / --dry / --resend-test
     if argv[0] in ("--once", "-once"):

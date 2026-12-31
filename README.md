@@ -2,8 +2,9 @@
 
 监控 B 站 3 位 UP 主（小缘 / hanser / 三无）的 **开播 / 下播 / 新投稿 / 新动态**，以及毛怪俱乐部 **hanserLIVE** 的新帖子，去重后通过 QQ 小号推送到指定好友 / QQ 群。
 
-- 单文件可执行程序：`BiliMonitor.exe`（Windows，约 9 MB，Python 标准库零第三方依赖）
-- 自带交互式命令行窗口 + 问答题配置向导
+- 单文件可执行程序：`BiliMonitor.exe`（Windows，约 12 MB，Python 标准库零第三方依赖）
+- **桌面图形界面**：双击 exe 直接弹出窗口，状态卡片 + 按钮 + 列表，全部鼠标操作（无需命令行）
+- 也保留交互式命令行模式（`BiliMonitor.exe run`）与问答题配置向导
 - 自带滚动日志（`logs/`），方便出问题后定位
 - 自带本地控制 API（`127.0.0.1:8790`）与机器可读工具清单 `ai/manifest.json`，方便其他 AI Agent 查询、改配置、排障
 - 支持常驻运行时自动拉起 QQ 协议端（LLBot），掉线可重新扫码
@@ -18,6 +19,7 @@
 
 - [功能](#功能)
 - [快速开始](#快速开始)
+- [图形界面](#图形界面)
 - [交互命令](#交互命令)
 - [配置文件说明](#配置文件说明)
 - [AI Agent 接口](#ai-agent-接口)
@@ -77,27 +79,54 @@
 
 ### 3. 启动
 
-- **双击 `BiliMonitor.exe`**（或 `BiliMonitor.exe run`）：启动常驻监控 + 控制 API + 交互命令行窗口
-- 停止：在窗口输入 `exit`，或另开终端执行 `BiliMonitor.exe stop`
-- 其他子命令：
+- **双击 `BiliMonitor.exe`**：直接进入桌面图形界面（默认），后台同时启动常驻监控 + 控制 API + QQ 协议端守护
+- 想要程序化/无窗口运行：`BiliMonitor.exe run`（命令行常驻）；其他子命令：
 
 ```
-BiliMonitor.exe run              # 常驻运行（默认）
-BiliMonitor.exe setup            # 问答式配置向导
-BiliMonitor.exe once [--dry]     # 只跑一轮；--dry 不发 QQ
-BiliMonitor.exe test-push        # 发送一条测试消息
-BiliMonitor.exe status           # 查看运行状态 JSON
+BiliMonitor.exe                 # 图形界面（默认，双击即此模式）
+BiliMonitor.exe gui             # 图形界面（同上，可显式指定）
+BiliMonitor.exe run             # 命令行常驻运行（无窗口）
+BiliMonitor.exe setup           # 问答式配置向导
+BiliMonitor.exe once [--dry]    # 只跑一轮；--dry 不发 QQ
+BiliMonitor.exe test-push       # 发送一条测试消息
+BiliMonitor.exe status          # 查看运行状态 JSON
 BiliMonitor.exe logs -n 100 --source app|monitor|llbot
 BiliMonitor.exe probe --mid 11073 # 探测各数据源是否可达
-BiliMonitor.exe ai               # 输出 AI 工具清单 JSON
-BiliMonitor.exe stop             # 停止运行中的实例
+BiliMonitor.exe ai              # 输出 AI 工具清单 JSON
+BiliMonitor.exe stop            # 停止运行中的实例
 ```
 
-源码运行：`pip install -r requirements.txt`（仅打包需要 PyInstaller，日常运行无第三方依赖），然后 `python app.py run`。
+源码运行：`pip install -r requirements.txt`（仅打包需要 PyInstaller，日常运行无第三方依赖），然后 `python app.py`（图形界面）或 `python app.py run`。
+源码运行图形界面需要带 tkinter 的 Python（Windows 官方安装包自带；本机系统 Python 3.12 即可）。
 
-## 交互命令
+## 图形界面
 
-双击 exe 后，直接在窗口里输入命令回车：
+窗口里能做的事（全部按钮/鼠标操作，改动立即生效并写回 `config.json`）：
+
+- **直播状态卡片**：小缘 / hanser / 三无 每人一张，显示 `直播中`（红点，带分区与已播时长）/ `轮播中（非直播）`（黄点）/ `未开播`（灰点）+ 标题 + `打开直播间` 按钮
+- **顶栏**：`监控中` 状态、`QQ 在线` 状态、`暂停监控 / 继续监控`、`立即检测`、`测试推送`、`重置基线`
+- **推送目标**：好友 QQ / QQ 群 列表 + 输入框 + `添加` / `删除选中`；`从 QQ 拉取好友列表…` 弹窗双击好友即可加入或移除（自动去重）
+- **内容监控**：显示投稿/动态/毛怪开关与上次检查时间、最近数据源错误
+- **频率/开关**页：开播检测间隔、开播中复查间隔（只针对正在直播的人，用于检测下播）、内容检测间隔；投稿 / 动态 / 毛怪帖子开关
+- **QQ 协议端**页：运行状态、登录小号、WebUI/OneBot 地址；`启动协议端`、`停止协议端`、`查看登录二维码`（弹出二维码图供手机扫码）、`打开协议端网页`、保存自动登录小号
+- **概览**页：运行时长、推送成功/失败计数、上次检查/推送时间、控制 API、文件路径
+- **日志**页：选择 app / monitor / llbot，实时滚动刷新，`打开日志目录`
+- **AI 接口**页：控制 API 地址、全部端点清单、一键复制
+- 关闭窗口会询问：`是`=退出程序（停止监控）、`否`=最小化到任务栏继续后台监控、`取消`=返回
+
+直播检测策略：
+
+| 检测 | 频率（默认） | 范围 |
+|---|---|---|
+| 开播检测 | 每 60 秒 | 全部 UP 主，轻量查 `room/v1/Room/get_info`（失败退回 `getRoomInfoOld`） |
+| 下播检测 | 每 30 秒 | 仅当前**直播中**的 UP 主；检测到 0 后推送【下播】并停止复查 |
+| 内容检测 | 每 180 秒 | 投稿 / 动态 / 毛怪帖子（可单独开关） |
+
+> 轮播（live_status=2）不算开播，不会误报【开播】。
+
+## 交互命令（命令行模式 `BiliMonitor.exe run`）
+
+在命令行窗口里输入命令回车：
 
 | 指令 | 作用 |
 |---|---|
@@ -124,8 +153,9 @@ BiliMonitor.exe stop             # 停止运行中的实例
 
 ```jsonc
 {
-  "bilibili": {"users": [{"name": "小缘", "mid": 5055, "room_id": 263605}]},
-  "maoguai": {"uid": 1, "name": "hanserLIVE"},
+  "bilibili": {"users": [{"name": "小缘", "mid": 5055, "room_id": 263605}],
+              "watch_videos": true, "watch_dynamics": true},
+  "maoguai": {"uid": 1, "name": "hanserLIVE", "enabled": true},
   "push": {
     "onebot_http": "http://127.0.0.1:3000",
     "access_token": "OneBot HTTP 的访问令牌",
@@ -134,11 +164,14 @@ BiliMonitor.exe stop             # 停止运行中的实例
   },
   "control": {"host": "127.0.0.1", "port": 8790, "token": ""},  // 控制 API；token 留空=本机免鉴权
   "qqbot": {"enabled": true, "dir": "../qqbot/llbot-cli", "webui_http": "http://127.0.0.1:3080", "account": "10002"},
-  "interval_live": 60,
-  "interval_content": 180
+  "interval_live": 60,          // 开播检测（全员）
+  "interval_live_active": 30,   // 开播中复查（仅直播中的人，用于测下播）
+  "interval_content": 180       // 投稿 / 动态 / 毛怪帖子
 }
 ```
 
+- `bilibili.watch_videos` / `bilibili.watch_dynamics` / `maoguai.enabled` 可分别关掉投稿 / 动态 / 毛怪帖子监控（缺省均为开启）
+- `interval_live_active` 控制“开播后复查下播”的频率，缺省 30 秒；缺省值兼容旧版 config（不写也能跑）
 - `config.json`、`state.json`、`logs/`、`qqbot/` 都在 `.gitignore` 中，**不会上传到 GitHub**
 - 含 QQ 号 / 令牌，请勿外传；`control.token` 建议非空
 
@@ -193,6 +226,7 @@ curl -X POST http://127.0.0.1:8790/shutdown
 ```
 BiliNotify/
 ├─ app.py             # 主程序：CLI、常驻、控制 API、LLBot 管理、交互命令、配置向导
+├─ gui.py             # 桌面图形界面（tkinter / 标准库，无第三方依赖）
 ├─ monitor.py         # 监控核心：轮询、去重、推送（线程安全、支持热更配置）
 ├─ sources.py         # 4 个数据源采集（B站直播/投稿/动态、毛怪帖子）
 ├─ wbi.py             # B 站匿名 cookie + WBI 签名
@@ -210,6 +244,8 @@ BiliNotify/
 ```bat
 build.bat
 ```
+
+> 打包图形界面 exe 需要**带 tkinter 的 Python**（Windows 官网安装包默认带；例如系统 Python 3.12/3.13）。若用无 tkinter 的嵌入式 Python 打包，exe 仍可运行但会退回命令行模式。
 
 等价于：
 
