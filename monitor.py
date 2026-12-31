@@ -80,8 +80,8 @@ class Monitor:
         self._users_mids = {str(u.get("mid")) for u in ((cfg.get("bilibili") or {}).get("users") or [])}
 
     # ---------------- 推送 ----------------
-    def emit(self, text, kind):
-        errs = self.notifier.send_text(text)
+    def emit(self, text, kind, images=None):
+        errs = self.notifier.send_text(text, images=images)
         self.stats["last_push_ts"] = int(time.time())
         if errs:
             self.stats["push_fail"] += 1
@@ -157,9 +157,10 @@ class Monitor:
                 extra = []
                 if info.get("area"):
                     extra.append("分区：%s" % info["area"])
+                cover = info.get("cover") or ""
                 self.emit("【开播】%s 开播了\n标题：%s\n%s直播间：%s"
                           % (name, title or "（无标题）", ("\n".join(extra) + "\n") if extra else "", room_url),
-                          "live_on")
+                          "live_on", images=[cover] if cover else None)
             elif now_live == 0 and int(prev.get("live") or 0) == 1:
                 since = int(prev.get("since") or 0)
                 dur = ("直播时长约 %s\n" % fmt_duration(time.time() - since)) if since else ""
@@ -262,8 +263,14 @@ class Monitor:
             return
         fresh = [x for x in res if x["id"] not in seen and x["id"]]
         for x in sorted(fresh, key=lambda x: (int(x.get("ts") or 0), int(x.get("id") or 0))):
-            self.emit("【新动态】%s\n%s\n%s" % (name, clip(x["text"], 120) or "（无文字，点开看）", x["url"]),
-                      "dynamic")
+            pics = [u for u in (x.get("pics") or []) if u]
+            text = "【新动态】%s" % name
+            body = clip(x.get("text") or "", 120)
+            if body:
+                text += "\n" + body
+            if not pics:
+                text += "\n" + x["url"]
+            self.emit(text, "dynamic", images=pics[:6])
             time.sleep(1.0)
         if fresh:
             seen_map[mid] = ([x["id"] for x in res] + seen)[:40]

@@ -126,8 +126,11 @@ def fetch_dynamics(mid, limit=6):
                 old = got.get(x["id"])
                 if old is None:
                     got[x["id"]] = x
-                elif not old.get("text") and x.get("text"):
-                    old["text"] = x["text"]
+                else:
+                    if not old.get("text") and x.get("text"):
+                        old["text"] = x["text"]
+                    if not old.get("pics") and x.get("pics"):
+                        old["pics"] = x["pics"]
         if got:
             items = sorted(got.values(), key=lambda x: _id_num(x.get("id")), reverse=True)
             return items[:limit]
@@ -162,27 +165,33 @@ def _fetch_dynamics_polymer(mid, limit=12):
             text = (desc.get("text") or "").strip()
             major = dyn.get("major") or {}
             url = "https://t.bilibili.com/%s" % it.get("id_str")
+            pics = []
             if major.get("archive"):
                 a = major["archive"]
                 text = "[视频] " + (a.get("title") or text)
                 url = "https://www.bilibili.com/video/%s" % a.get("bvid")
+                if a.get("cover"):
+                    pics.append(a["cover"])
             elif major.get("opus"):
                 o = major["opus"]
                 summary = ((o.get("summary") or {}).get("text") or "").strip()
                 if summary:
                     text = summary
-                pics = len(o.get("pics") or [])
-                if pics and "[图片]" not in text:
-                    text = (text + " [图片x%d]" % pics).strip()
+                for pp in (o.get("pics") or []):
+                    pu = pp.get("url") if isinstance(pp, dict) else None
+                    if pu:
+                        pics.append(pu)
             elif major.get("draw"):
-                items_ = major["draw"].get("items") or []
-                if not text:
-                    text = "[图片x%d]" % len(items_)
+                for pp in (major["draw"].get("items") or []):
+                    pu = pp.get("src") if isinstance(pp, dict) else None
+                    if pu:
+                        pics.append(pu)
             out.append({
                 "id": str(it.get("id_str") or ""),
                 "ts": int(author.get("pub_ts") or 0),
                 "text": text,
                 "url": url,
+                "pics": pics,
             })
         return out
     except Exception as e:  # noqa: BLE001
@@ -206,11 +215,14 @@ def _fetch_dynamics_opus(mid, limit=20):
             oid = str(it.get("opus_id") or it.get("id") or "").strip()
             if not oid:
                 continue
+            cov = it.get("cover") if isinstance(it.get("cover"), dict) else {}
+            pic = cov.get("url") if cov else ""
             out.append({
                 "id": oid,
                 "ts": 0,
                 "text": (it.get("content") or "").strip(),
                 "url": "https://www.bilibili.com/opus/%s" % oid,
+                "pics": [pic] if pic else [],
             })
         return out
     except Exception as e:  # noqa: BLE001
