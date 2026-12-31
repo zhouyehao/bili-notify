@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """四个数据源的采集函数，全部返回普通 dict/list，失败不抛异常，只带 error 字段。"""
 import json
+import re
 import time
 import urllib.parse
 import urllib.request
@@ -181,4 +182,125 @@ def fetch_maoguai(uid=1, size=10):
         return {"error": repr(e)}
 
 
-__all__ = ["fetch_live", "fetch_videos", "fetch_dynamics", "fetch_maoguai", "UA"]
+# ---------- B站 用户搜索 / 资料（添加监控对象时用） ----------
+_SPACE_RE = re.compile(r"space\.bilibili\.com/(\d+)")
+_LIVE_RE = re.compile(r"live\.bilibili\.com/(?:h5/)?(\d+)")
+_INT_RE = re.compile(r"-?\d+")
+
+
+def _as_int(v):
+    if isinstance(v, bool):
+        return int(v)
+    if isinstance(v, (int, float)):
+        return int(v)
+    m = _INT_RE.search(str(v or ""))
+    return int(m.group(0)) if m else 0
+
+
+def resolve_user_input(text):
+    """把输入解析成 UID：纯数字 UID / space.bilibili.com/<uid> / live.bilibili.com/<room>。
+    返回 (mid or None, note)。mid 为 None 且 note 为空 → 不是 UID/链接，按昵称关键词搜索。
+    """
+    t = (text or "").strip()
+    if not t:
+        return None, "请先输入内容"
+    m = _SPACE_RE.search(t)
+    if m:
+        return int(m.group(1)), ""
+    m = _LIVE_RE.search(t)
+    if m:
+        rid = int(m.group(1))
+        try:
+            d = _bili.get_json("https://api.live.bilibili.com/room/v1/Room/get_info?room_id=%s" % rid,
+                               referer="https://live.bilibili.com/%s" % rid)
+            uid = (d.get("data") or {}).get("uid") if d.get("code") == 0 else None
+            if uid:
+                return int(uid), "直播间 %s 对应 UID %s" % (rid, uid)
+            return None, "没能从直播间 %s 解析出 UP 主" % rid
+        except Exception as e:  # noqa: BLE001
+            return None, "解析直播间链接失败：%r" % e
+    if t.isdigit():
+        return int(t), ""
+    return None, ""
+
+
+def search_users(keyword, limit=10):
+    """按昵称搜索 UP 主。返回 [{"mid","name","fans","sign","verify"}]，或 {"error":...}。"""
+    kw = (keyword or "").strip()
+    if not kw:
+        return []
+    last_err = "unknown"
+    for attempt in range(2):
+        try:
+            params = {"search_type": "bili_user", "keyword": kw, "page": 1, "page_size": limit}
+            url = _bili.signed_url("https://api.bilibili.com/x/web-interface/wbi/search/type", params)
+            d = _bili.get_json(url, referer="https://search.bilibili.com/upuser?keyword=%s"
+                                % urllib.parse.quote(kw))
+            if d.get("code") != 0:
+                last_err = "code=%s %s" % (d.get("code"), d.get("message"))
+            else:
+                out = []
+                for r in (((d.get("data") or {}).get("result")) or [])[:limit]:
+                    name = re.sub(r"<[^>]+>", "", r.get("uname") or "").strip()
+                    ov = r.get("official_verify")
+                    verify = ""
+                    if isinstance(ov, dict) and int(ov.get("type") or -1) in (0, 1):
+                        verify = (ov.get("desc") or "").strip()
+                    out.append({
+                        "mid": _as_int(r.get("mid")),
+                        "name": name,
+                        "fans": _as_int(r.get("fans")),
+                        "sign": (r.get("usign") or "").strip(),
+                        "verify": verify,
+                    })
+                return out
+        except Exception as e:  # noqa: BLE001
+            last_err = repr(e)
+        if attempt == 0:
+            time.sleep(3)
+    return {"error": last_err}
+
+
+def fetch_user_info(mid):
+    """查 UID 的昵称 / 粉丝 / 直播间。返回 {"mid","name","fans","sign","room_id","live","title"} 或 {"error":...}"""
+    mid = int(mid)
+    name = ""
+    fans = 0
+    sign = ""
+    err = None
+    try:
+        d = _bili.get_json("https://api.bilibili.com/x/web-interface/card?mid=%s&photo=false" % mid,
+                           referer="https://space.bilibili.com/%s" % mid)
+        if d.get("code") == 0:
+            data = d.get("data") or {}
+            card = data.get("card") or {}
+            name = (card.get("name") or "").strip()
+            fans = _as_int(card.get("fans"))
+            sign = (card.get("sign") or "").strip()
+        else:
+            err = "code=%s %s" % (d.get("code"), d.get("message"))
+    except Exception as e:  # noqa: BLE001
+        err = repr(e)
+    room_id = None
+    live = 0
+    title = ""
+    try:
+        r = _bili.get_json("https://api.live.bilibili.com/room/v1/Room/getRoomInfoOld?mid=%s" % mid,
+                           referer="https://space.bilibili.com/%s" % mid)
+        if r.get("code") == 0:
+            rd = r.get("data") or {}
+            rid = rd.get("roomid")
+            room_id = int(rid) if rid else None
+            raw = int(rd.get("liveStatus") or 0)
+            live = 1 if raw == 1 else 0
+            title = rd.get("title") or ""
+    except Exception:  # noqa: BLE001
+        pass
+    if not name:
+        return {"error": err or "未找到 UID %s 对应的 UP 主" % mid}
+    return {"mid": mid, "name": name, "fans": fans, "sign": sign,
+            "room_id": room_id, "live": live, "title": title}
+
+
+__all__ = ["fetch_live", "fetch_videos", "fetch_dynamics", "fetch_maoguai",
+           "search_users", "fetch_user_info", "resolve_user_input", "UA"]

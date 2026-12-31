@@ -80,8 +80,8 @@ class GuiShell:
     def _build_ui(self):
         r = self.root
         r.title("%s 监控台 v%s" % (APP_NAME, VERSION))
-        r.geometry("1180x800")
-        r.minsize(1000, 700)
+        r.geometry("1200x890")
+        r.minsize(1000, 720)
         r.configure(bg=COL["bg"])
 
         # ---------- 顶栏 ----------
@@ -91,8 +91,8 @@ class GuiShell:
         left.pack(side="left", padx=14, pady=10)
         tk.Label(left, text="BiliNotify 监控台", font=_f(16, True), fg=COL["text"],
                  bg=COL["card"]).pack(anchor="w")
-        tk.Label(left, text="B站 小缘 / hanser / 三无 开播与投稿动态 · 毛怪 hanserLIVE 帖子 → QQ 推送",
-                 font=_f(9), fg=COL["muted"], bg=COL["card"]).pack(anchor="w")
+        self.lbl_sub = tk.Label(left, text="", font=_f(9), fg=COL["muted"], bg=COL["card"])
+        self.lbl_sub.pack(anchor="w")
 
         right = tk.Frame(top, bg=COL["card"])
         right.pack(side="right", padx=12, pady=10)
@@ -169,33 +169,114 @@ class GuiShell:
         return b
 
     # ------------------------------------------------------------------ 左列：直播卡片
+    LIVE_COLS = 3
+    LIVE_MAX_H = 348
+
     def _build_live_cards(self, parent):
-        inner = self._card(parent, "直播状态（每 60 秒查开播；开播中每 30 秒复查下播）")
+        wrap = tk.Frame(parent, bg=COL["card"], highlightbackground=COL["border"], highlightthickness=1)
+        wrap.pack(fill="x", pady=(0, 10))
+        head = tk.Frame(wrap, bg=COL["card"])
+        head.pack(fill="x", padx=12, pady=(8, 2))
+        tk.Label(head, text="直播状态（每 60 秒查开播；开播中每 30 秒复查下播）", font=_f(10, True),
+                 fg=COL["blue_dark"], bg=COL["card"]).pack(side="left")
+        self.lbl_user_count = tk.Label(head, text="", font=_f(9), fg=COL["muted"], bg=COL["card"])
+        self.lbl_user_count.pack(side="left", padx=8)
+        self._btn(head, "＋ 添加 UP 主", self.act_open_add_user, COL["blue_dark"], small=True).pack(
+            side="right")
+
+        holder = tk.Frame(wrap, bg=COL["card"])
+        holder.pack(fill="x", padx=8, pady=(0, 8))
+        self.live_canvas = tk.Canvas(holder, bg=COL["card"], highlightthickness=0, height=140,
+                                     yscrollincrement=24)
+        sb = ttk.Scrollbar(holder, orient="vertical", command=self.live_canvas.yview)
+        self.live_canvas.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.live_canvas.pack(side="left", fill="x", expand=True)
+        self.live_inner = tk.Frame(self.live_canvas, bg=COL["card"])
+        self.live_window = self.live_canvas.create_window(0, 0, window=self.live_inner, anchor="nw")
+        self.live_canvas.bind("<Configure>", self._on_live_canvas_configure)
+        for i in range(self.LIVE_COLS):
+            self.live_inner.grid_columnconfigure(i, weight=1, uniform="live")
+        self._live_widgets = {}
+        self._rebuild_live_cards()
+
+    def _on_live_canvas_configure(self, event):
+        try:
+            self.live_canvas.itemconfigure(self.live_window, width=event.width)
+        except tk.TclError:
+            pass
+
+    def _on_live_mousewheel(self, event):
+        try:
+            self.live_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+        except tk.TclError:
+            pass
+
+    def _bind_live_wheel(self, widget):
+        widget.bind("<MouseWheel>", self._on_live_mousewheel)
+        for child in widget.winfo_children():
+            self._bind_live_wheel(child)
+
+    def _rebuild_live_cards(self):
+        """按当前配置重建全部直播卡片（一个 UP 一张卡；3 列自动换行，超出滚动）。"""
+        for w in list(self._live_widgets.values()):
+            try:
+                w["box"].destroy()
+            except tk.TclError:
+                pass
+        self._live_widgets = {}
         users = (self.app.cfg.get("bilibili") or {}).get("users") or []
         for i, u in enumerate(users):
-            inner.grid_columnconfigure(i, weight=1, uniform="live")
-            box = tk.Frame(inner, bg=COL["row"], highlightbackground=COL["border"], highlightthickness=1)
-            box.grid(row=0, column=i, sticky="nsew", padx=4, pady=2)
-            head = tk.Frame(box, bg=COL["row"])
-            head.pack(fill="x", padx=8, pady=(6, 0))
-            dot = tk.Label(head, text="●", font=_f(12), fg=COL["muted"], bg=COL["row"])
+            row, col = divmod(i, self.LIVE_COLS)
+            box = tk.Frame(self.live_inner, bg=COL["row"], highlightbackground=COL["border"],
+                           highlightthickness=1)
+            box.grid(row=row, column=col, sticky="nsew", padx=4, pady=4)
+            hd = tk.Frame(box, bg=COL["row"])
+            hd.pack(fill="x", padx=8, pady=(6, 0))
+            dot = tk.Label(hd, text="●", font=_f(12), fg=COL["muted"], bg=COL["row"])
             dot.pack(side="left")
-            tk.Label(head, text=u["name"], font=_f(11, True), fg=COL["text"],
-                     bg=COL["row"]).pack(side="left", padx=4)
+            tk.Label(hd, text=u.get("name") or str(u.get("mid")), font=_f(10, True), fg=COL["text"],
+                     bg=COL["row"], anchor="w", justify="left", wraplength=165).pack(
+                side="left", padx=4)
             state = tk.Label(box, text="未开播", font=_f(9, True), fg=COL["muted"], bg=COL["row"],
                              anchor="w")
             state.pack(fill="x", padx=8)
             title = tk.Label(box, text="", font=_f(9), fg=COL["text"], bg=COL["row"], anchor="w",
-                             justify="left", wraplength=180, height=2)
+                             justify="left", wraplength=175, height=2)
             title.pack(fill="x", padx=8, pady=(2, 0))
             meta = tk.Label(box, text="房间 %s" % (u.get("room_id") or "-"), font=_f(8),
-                            fg=COL["muted"], bg=COL["row"], anchor="w", wraplength=180)
+                            fg=COL["muted"], bg=COL["row"], anchor="w", wraplength=175)
             meta.pack(fill="x", padx=8)
-            btn = self._btn(box, "打开直播间", lambda uu=u: self._open_room(uu), "#e8f4fd",
-                            fg=COL["blue_dark"], small=True)
-            btn.pack(anchor="w", padx=8, pady=(4, 8))
-            self._live_widgets[u["name"]] = {"dot": dot, "state": state, "title": title,
-                                             "meta": meta, "user": u}
+            brow = tk.Frame(box, bg=COL["row"])
+            brow.pack(fill="x", padx=8, pady=(4, 8))
+            self._btn(brow, "打开直播间", lambda uu=u: self._open_room(uu), "#e8f4fd",
+                      fg=COL["blue_dark"], small=True).pack(side="left")
+            self._btn(brow, "移除", lambda uu=u: self.act_remove_user(uu.get("mid"), uu.get("name")),
+                      "#fee2e2", fg=COL["red"], small=True).pack(side="right")
+            self._live_widgets[str(u.get("mid"))] = {"dot": dot, "state": state, "title": title,
+                                                     "meta": meta, "user": u, "box": box}
+        self.lbl_user_count.configure(text="共 %d 位" % len(users))
+        self._bind_live_wheel(self.live_inner)
+        try:
+            self.live_inner.update_idletasks()
+            req_h = self.live_inner.winfo_reqheight()
+            self.live_canvas.configure(height=max(110, min(req_h, self.LIVE_MAX_H)),
+                                       scrollregion=(0, 0, self.live_inner.winfo_reqwidth(), req_h))
+            self.live_canvas.yview_moveto(0)
+        except tk.TclError:
+            pass
+
+    def _sync_users_view(self):
+        """配置里的 UP 列表变了（界面添加/移除 或 外部 API 修改）就重建卡片。"""
+        users = (self.app.cfg.get("bilibili") or {}).get("users") or []
+        mids = [str(u.get("mid")) for u in users]
+        if mids != list(self._live_widgets.keys()):
+            self._rebuild_live_cards()
+        names = " / ".join(u.get("name") or str(u.get("mid")) for u in users)
+        try:
+            self.lbl_sub.configure(text="B站 %s 开播与投稿动态 · 毛怪 hanserLIVE 帖子 → QQ 推送" % names)
+        except tk.TclError:
+            pass
 
     def _open_room(self, u):
         live = (self._snapshot.get("live_now") or {}).get(u.get("name")) or {}
@@ -204,6 +285,179 @@ class GuiShell:
             webbrowser.open(url)
         except Exception:  # noqa: BLE001
             messagebox.showinfo("直播间", url)
+
+    # ------------------------------------------------------------------ 添加 / 移除关注 UP
+    def act_open_add_user(self):
+        """弹出“添加关注 UP 主”窗口：支持昵称搜索、UID、空间链接、直播间链接。"""
+        win = tk.Toplevel(self.root)
+        win.title("添加关注 UP 主")
+        win.geometry("580x470")
+        win.configure(bg=COL["card"])
+        win.transient(self.root)
+
+        tk.Label(win, text="输入 B 站昵称 / UID / 空间链接 / 直播间链接", font=_f(10, True),
+                 fg=COL["text"], bg=COL["card"], anchor="w").pack(fill="x", padx=14, pady=(12, 4))
+        row = tk.Frame(win, bg=COL["card"])
+        row.pack(fill="x", padx=14)
+        var_kw = tk.StringVar()
+        ent = tk.Entry(row, textvariable=var_kw, font=_f(10), relief="flat", bg=COL["row"],
+                       highlightbackground=COL["border"], highlightthickness=1)
+        ent.pack(side="left", fill="x", expand=True, ipady=4)
+        self._btn(row, "搜索", lambda: do_search(), COL["blue_dark"], small=True).pack(
+            side="left", padx=(6, 0))
+        lbl_status = tk.Label(win, text="填昵称关键词搜索；或直接填 UID / 粘贴主页、直播间链接",
+                              font=_f(9), fg=COL["muted"], bg=COL["card"], anchor="w",
+                              justify="left", wraplength=540)
+        lbl_status.pack(fill="x", padx=14, pady=(4, 6))
+        lb = tk.Listbox(win, font=_f(10), bg=COL["row"], relief="flat",
+                        selectbackground=COL["blue"], selectforeground="white",
+                        highlightbackground=COL["border"], highlightthickness=1, height=11,
+                        activestyle="none", exportselection=False)
+        lb.pack(fill="both", expand=True, padx=14)
+        foot = tk.Frame(win, bg=COL["card"])
+        foot.pack(fill="x", padx=14, pady=10)
+        self._btn(foot, "添加并开始监控", lambda: do_add(), COL["green"]).pack(side="left")
+        self._btn(foot, "关闭", win.destroy, "#e2e8f0", fg=COL["text"]).pack(side="right")
+        tk.Label(foot, text="双击候选也可直接添加", font=_f(8), fg=COL["muted"], bg=COL["card"]).pack(
+            side="left", padx=10)
+
+        state = {"items": [], "busy": False}
+
+        def show_items(items):
+            state["items"] = items
+            lb.delete(0, "end")
+            for it in items:
+                fans = int(it.get("fans") or 0)
+                fans_txt = ("%.1f 万粉" % (fans / 10000.0)) if fans >= 10000 else ("%d 粉" % fans)
+                verify = (" · " + it["verify"]) if it.get("verify") else ""
+                lb.insert("end", "%s（UID %s · %s%s）" % (it.get("name") or "?", it.get("mid"),
+                                                          fans_txt, verify))
+
+        def do_search(_evt=None):
+            if state["busy"]:
+                return
+            text = var_kw.get().strip()
+            if not text:
+                lbl_status.configure(text="请先输入昵称、UID 或链接", fg=COL["red"])
+                return
+            state["busy"] = True
+            lbl_status.configure(text="正在搜索…", fg=COL["muted"])
+            lb.delete(0, "end")
+            state["items"] = []
+            from sources import fetch_user_info, resolve_user_input, search_users
+
+            def work():
+                mid, note = resolve_user_input(text)
+                if mid:
+                    info = fetch_user_info(mid)
+                    if "error" in info:
+                        return {"error": "UID %s 查询失败：%s" % (mid, info["error"])}
+                    return {"items": [info], "note": note, "single": True}
+                if note:
+                    return {"error": note}
+                res = search_users(text, limit=12)
+                if isinstance(res, dict) and "error" in res:
+                    return {"error": "搜索失败：%s" % res["error"]}
+                return {"items": [r for r in res if r.get("mid")], "note": ""}
+
+            def done(res):
+                state["busy"] = False
+                if not win.winfo_exists():
+                    return
+                if res.get("error"):
+                    lbl_status.configure(text=res["error"], fg=COL["red"])
+                    return
+                items = res.get("items") or []
+                if not items:
+                    lbl_status.configure(text="没有搜到相关 UP 主，换个关键词，或直接填 UID / 链接",
+                                         fg=COL["amber"])
+                    return
+                show_items(items)
+                if res.get("single"):
+                    lb.selection_set(0)
+                    msg = (res.get("note") or "已定位到 1 位 UP 主")
+                    msg += "，点“添加并开始监控”即可"
+                else:
+                    msg = "找到 %d 位候选，选中后点“添加并开始监控”（或双击）" % len(items)
+                lbl_status.configure(text=msg, fg=COL["muted"])
+
+            self._bg(work, done)
+
+        def do_add(_evt=None):
+            if state["busy"]:
+                return
+            sel = lb.curselection()
+            if not sel:
+                lbl_status.configure(text="请先在列表里选中一位 UP 主", fg=COL["amber"])
+                return
+            it = state["items"][sel[0]]
+            mid = int(it["mid"])
+            cur = (self.app.cfg.get("bilibili") or {}).get("users") or []
+            if any(int(u.get("mid", 0)) == mid for u in cur):
+                lbl_status.configure(text="%s（UID %s）已在关注列表中" % (it.get("name"), mid),
+                                     fg=COL["amber"])
+                return
+            state["busy"] = True
+            lbl_status.configure(text="正在获取直播间信息并添加…", fg=COL["muted"])
+            from sources import fetch_user_info
+
+            def work():
+                info = fetch_user_info(mid)
+                if "error" in info:
+                    return {"error": "获取 UP 主资料失败：%s" % info["error"]}
+                return {"info": info}
+
+            def done(res):
+                state["busy"] = False
+                if not win.winfo_exists():
+                    return
+                if res.get("error"):
+                    lbl_status.configure(text=res["error"], fg=COL["red"])
+                    return
+                if self._add_user(res["info"]):
+                    win.destroy()
+
+            self._bg(work, done)
+
+        ent.bind("<Return>", do_search)
+        lb.bind("<Double-Button-1>", do_add)
+        ent.focus_set()
+
+    def _add_user(self, info):
+        """把 fetch_user_info 的结果写入配置（热更新 + 自动出卡片）。返回是否成功。"""
+        users = list((self.app.cfg.get("bilibili") or {}).get("users") or [])
+        mid = int(info["mid"])
+        if any(int(u.get("mid", 0)) == mid for u in users):
+            self._info("已在关注中", "%s（UID %s）已经在监控列表里了。" % (info.get("name"), mid))
+            return False
+        item = {"name": info["name"], "mid": mid}
+        if info.get("room_id"):
+            item["room_id"] = int(info["room_id"])
+        users.append(item)
+        ok = self._patch({"bilibili": {"users": users}},
+                         "已添加关注：%s（UID %s）· 首轮静默建基线，不补推历史" % (info["name"], mid))
+        if ok:
+            try:
+                self.app.monitor.request_poll(content=False)
+            except Exception:  # noqa: BLE001
+                pass
+        return ok
+
+    def act_remove_user(self, mid, name):
+        try:
+            mid = int(mid)
+        except (TypeError, ValueError):
+            return
+        if not messagebox.askyesno(
+                "移除关注", "不再监控 %s（UID %s）？\n会同时删除它的直播卡片与去重记录。"
+                % (name, mid), parent=self.root):
+            return
+        users = [u for u in ((self.app.cfg.get("bilibili") or {}).get("users") or [])
+                 if int(u.get("mid", 0)) != mid]
+        if not users:
+            messagebox.showwarning("不能移除", "至少保留 1 位监控对象。", parent=self.root)
+            return
+        self._patch({"bilibili": {"users": users}}, "已移除关注：%s（UID %s）" % (name, mid))
 
     # ------------------------------------------------------------------ 左列：内容监控
     def _build_content_card(self, parent):
@@ -425,6 +679,7 @@ class GuiShell:
         self.var_maoguai.set(bool((cfg.get("maoguai") or {}).get("enabled", True)))
         self.var_account.set(str((cfg.get("qqbot") or {}).get("account") or ""))
         self._refresh_targets_list()
+        self._sync_users_view()
 
     def _refresh_targets_list(self):
         push = (self.app.cfg.get("push") or {})
@@ -762,9 +1017,19 @@ class GuiShell:
     def _tick(self):
         if self._closing:
             return
+        # 外部停止请求（BiliMonitor.exe stop / 控制 API /shutdown）也要把窗口关掉
+        if getattr(self.app, "stop_event", None) is not None and self.app.stop_event.is_set():
+            self._closing = True
+            self._stop.set()
+            try:
+                self.root.destroy()
+            except tk.TclError:
+                pass
+            return
         with self._snap_lock:
             st = self._snapshot
         try:
+            self._sync_users_view()
             self._render(st)
         except tk.TclError:
             return
@@ -793,10 +1058,10 @@ class GuiShell:
         else:
             self.pill_qq.configure(text="● QQ 未连接", fg=COL["red"], bg="#fee2e2")
 
-        # 直播卡片
+        # 直播卡片（一个 UP 一张卡，外观随状态实时更新）
         live_now = st.get("live_now") or {}
-        for name, w in self._live_widgets.items():
-            info = live_now.get(name) or {}
+        for _mid, w in self._live_widgets.items():
+            info = live_now.get(w["user"].get("name")) or {}
             if info.get("live"):
                 w["dot"].configure(fg=COL["red"])
                 w["state"].configure(text="直播中", fg=COL["red"])

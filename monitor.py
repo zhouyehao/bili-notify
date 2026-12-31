@@ -75,6 +75,9 @@ class Monitor:
         }
         self.running = False
         self.pause = False
+        # 运行中热添的 UP：第一轮只静默建基线（不补推开播/历史内容）
+        self._baseline_mids = set()
+        self._users_mids = {str(u.get("mid")) for u in ((cfg.get("bilibili") or {}).get("users") or [])}
 
     # ---------------- 推送 ----------------
     def emit(self, text, kind):
@@ -136,12 +139,13 @@ class Monitor:
             now_live = info["live"]
             title = info["title"]
             room_url = info.get("url") or "https://live.bilibili.com/%s" % info.get("roomid")
-            if self.first_run:
+            if self.first_run or mid in self._baseline_mids:
                 live_state[mid] = {"live": now_live, "since": int(time.time()) if now_live else 0,
                                    "title": title, "online": info.get("online") or 0,
                                    "area": info.get("area") or "", "url": room_url,
                                    "cover": info.get("cover") or "", "room_id": info.get("roomid") or "",
                                    "round": bool(info.get("round"))}
+                self._baseline_mids.discard(mid)
                 if not quiet:
                     LOG.info("基线[直播] %s: live=%s title=%s", name, now_live, title)
             elif now_live == 1 and int(prev.get("live") or 0) == 0:
@@ -352,13 +356,43 @@ class Monitor:
         # 故意不加 self._lock：轮询持锁期间也要能热更新配置（属性赋值本身是原子的）
         self.cfg = new_cfg
         self.notifier = Notifier(new_cfg.get("push") or {}, dry_run=self.dry_run)
+        new_mids = {str(u.get("mid")) for u in ((new_cfg.get("bilibili") or {}).get("users") or [])}
+        added = new_mids - self._users_mids
+        removed = self._users_mids - new_mids
+        self._users_mids = new_mids
+        if added:
+            # 新加的 UP 首轮静默建基线（正在直播也不推“开播”，历史投稿/动态不补推）
+            self._baseline_mids |= added
+            LOG.info("新增监控 UP：%s（首轮静默建基线）", ", ".join(sorted(added)))
+            self.request_poll(content=False)
+        if removed:
+            self._baseline_mids -= removed
+            LOG.info("移除监控 UP：%s", ", ".join(sorted(removed)))
+            for mid in removed:
+                with self._cache_lock:
+                    self._live_cache.pop(mid, None)
+            got = self._lock.acquire(timeout=0.2)
+            try:
+                for mid in removed:
+                    for k in ("live", "videos"):
+                        (self.state.get(k) or {}).pop(mid, None)
+                    (self.state.get("dyn_seen") or {}).pop(mid, None)
+            finally:
+                if got:
+                    self._lock.release()
+            if got:
+                try:
+                    save_json(self.state_file, self.state)
+                except Exception:  # noqa: BLE001
+                    pass
         self._cache_stats()
-        LOG.info("配置热更新：推送目标 %s", self.notifier.targets_desc())
+        LOG.info("配置热更新：监控 %d 位 UP，推送目标 %s", len(new_mids), self.notifier.targets_desc())
 
     def reset_baseline(self):
         with self._lock:
             self.state = {}
             self.first_run = True
+            self._baseline_mids.clear()
             save_json(self.state_file, self.state)
             LOG.info("已清空去重状态，下轮将重新建立基线（不推送历史内容）")
             return self.summary()
