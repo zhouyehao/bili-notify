@@ -1,15 +1,17 @@
-# BiliNotify
+# 监控室的老大爷（BiliNotify）
 
 监控 B 站 UP 主（默认内置小缘 / hanser / 三无，**可在界面随时添加/移除任意 UP 主**）的 **开播 / 下播 / 新投稿 / 新动态**，以及毛怪俱乐部 **hanserLIVE** 的新帖子，去重后通过 QQ 小号推送到指定好友 / QQ 群。
 
-- 单文件可执行程序：`BiliMonitor.exe`（Windows，约 12 MB，Python 标准库零第三方依赖）
+- 单文件可执行程序：`监控室的老大爷.exe`（Windows x64，约 30 MB，已内置 Python 运行时、tkinter、Pillow 与 mpegts.js，无需另装环境）
 - **桌面图形界面**：双击 exe 直接弹出窗口，状态卡片 + 按钮 + 列表，全部鼠标操作（无需命令行）
-- 也保留交互式命令行模式（`BiliMonitor.exe run`）与问答题配置向导
+- 关闭窗口只收进右下角系统托盘（后台继续监控），右键托盘「退出程序」才真正退出；启动不弹控制台黑窗
+- 顶栏「cos监控老大爷」一键打开多路直播同屏网页：多画面拖动/缩放、1/2/3/4 布局、每路独立静音+一键有声
+- 也保留交互式命令行模式（`监控室的老大爷.exe run`）与问答题配置向导
 - 自带滚动日志（`logs/`），方便出问题后定位
 - 自带本地控制 API（`127.0.0.1:8790`）与机器可读工具清单 `ai/manifest.json`，方便其他 AI Agent 查询、改配置、排障
 - 支持常驻运行时自动拉起 QQ 协议端（LLBot），掉线可重新扫码
 
-> 📦 **下载现成 exe**：到 [Releases](https://github.com/zhouyehao/bili-notify/releases/latest) 下载 `BiliMonitor.exe`（无需 Python 环境）。
+> 📦 **下载现成 exe**：到 [Releases](https://github.com/zhouyehao/bili-notify/releases/latest) 下载 `JianKongLaoDaYe.exe`（即 监控室的老大爷.exe，因 GitHub 资产名不支持中文而用拼音命名；无需 Python 环境，下载后可自行改回中文名）。
 
 > ⚠️ QQ 推送基于社区协议端 [LuckyLilliaBot](https://github.com/LuckyLilliaDev/LuckyLilliaBot)（NapCat 已停更后的替代品），属于非官方接入，**请使用 QQ 小号，不要用主号登录**。仅低频轮询公开页面，不群发、不营销、不自动回复。
 
@@ -34,17 +36,17 @@
 
 | 来源 | 监控内容 | 检查频率（可改） |
 |---|---|---|
-| B站 小缘 UID 5055（直播间 263605） | 开播 / 下播 / 新投稿 / 新动态 | 直播 60s；内容 180s |
+| B站 小缘 UID 5055（直播间 263605） | 开播 / 下播 / 新投稿 / 新动态 | 直播 40s；内容 60s |
 | B站 hanser UID 11073（直播间 48743） | 同上 | 同上 |
 | B站 三无 UID 284120（直播间 544622） | 同上 | 同上 |
-| 毛怪俱乐部 hanserLIVE（uid 1） | 新帖子（多为直播预告） | 180s |
+| 毛怪俱乐部 hanserLIVE（uid 1） | 新帖子（多为直播预告） | 60s |
 
 - 首次运行 / 重置后只建立**基线**，不会补推历史内容；界面新添加的 UP 主**加完立刻**静默建基线（直播/投稿/动态），历史内容不补推，但加完之后新发的投稿/动态/开播都会正常推送
 - 界面可添加任意 UP 主（昵称搜索 / UID / 空间链接 / 直播间链接），加一个就多一张直播卡片，也可随时移除
 - 同一事件只推一次（`state.json` 持久化去重）
-- 推送内容包含：谁 → 做了什么 → 标题/摘要 → 直达链接
-- **新动态**：有图（图文/视频动态）时直接把图片以缩略图发到 QQ（每张约十几 KB，最多 6 张），不显示 `[图片xN]`、不附链接；纯文字/转发/投票等无图动态才附链接
-- **开播提醒**：附带直播间封面缩略图
+- 推送内容包含：谁 → 做了什么 → 标题/摘要 + 图片，**不附网址链接**
+- **新动态**：标题单独用【】夹住并与正文分行；有图（图文/视频动态）时把图片按原比例缩成等比缩略图（最大宽 640，最多 6 张）随消息一起发到 QQ；纯文字/转发/投票等无图动态只发文字
+- **开播提醒**：附带直播间封面（等比不裁剪）；下播/新投稿/毛怪帖子同样去链接，投稿附封面
 - 图片下载失败会自动退回纯文本发送，不影响文字送达
 - 支持同时推送多个好友和多个 QQ 群
 - 推送失败会写入日志并计入 `stats.push_fail`，不影响下一轮
@@ -79,25 +81,25 @@
 - `qqbot.account`：机器人小号 QQ（仅显示核对用）
 - `qqbot.dir`：LLBot 目录，相对 `config.json` 或绝对路径
 
-也可以直接运行 `BiliMonitor.exe setup` 走问答式向导。
+也可以直接运行 `监控室的老大爷.exe setup` 走问答式向导。
 
 ### 3. 启动
 
-- **双击 `BiliMonitor.exe`**：直接进入桌面图形界面（默认），后台同时启动常驻监控 + 控制 API + QQ 协议端守护
-- 想要程序化/无窗口运行：`BiliMonitor.exe run`（命令行常驻）；其他子命令：
+- **双击 `监控室的老大爷.exe`**：直接进入桌面图形界面（默认），后台同时启动常驻监控 + 控制 API + QQ 协议端守护
+- 想要程序化/无窗口运行：`监控室的老大爷.exe run`（命令行常驻）；其他子命令：
 
 ```
-BiliMonitor.exe                 # 图形界面（默认，双击即此模式）
-BiliMonitor.exe gui             # 图形界面（同上，可显式指定）
-BiliMonitor.exe run             # 命令行常驻运行（无窗口）
-BiliMonitor.exe setup           # 问答式配置向导
-BiliMonitor.exe once [--dry]    # 只跑一轮；--dry 不发 QQ
-BiliMonitor.exe test-push       # 发送一条测试消息
-BiliMonitor.exe status          # 查看运行状态 JSON
-BiliMonitor.exe logs -n 100 --source app|monitor|llbot
-BiliMonitor.exe probe --mid 11073 # 探测各数据源是否可达
-BiliMonitor.exe ai              # 输出 AI 工具清单 JSON
-BiliMonitor.exe stop            # 停止运行中的实例
+监控室的老大爷.exe                 # 图形界面（默认，双击即此模式）
+监控室的老大爷.exe gui             # 图形界面（同上，可显式指定）
+监控室的老大爷.exe run             # 命令行常驻运行（无窗口）
+监控室的老大爷.exe setup           # 问答式配置向导
+监控室的老大爷.exe once [--dry]    # 只跑一轮；--dry 不发 QQ
+监控室的老大爷.exe test-push       # 发送一条测试消息
+监控室的老大爷.exe status          # 查看运行状态 JSON
+监控室的老大爷.exe logs -n 100 --source app|monitor|llbot
+监控室的老大爷.exe probe --mid 11073 # 探测各数据源是否可达
+监控室的老大爷.exe ai              # 输出 AI 工具清单 JSON
+监控室的老大爷.exe stop            # 停止运行中的实例
 ```
 
 源码运行：`pip install -r requirements.txt`（仅打包需要 PyInstaller，日常运行无第三方依赖），然后 `python app.py`（图形界面）或 `python app.py run`。
@@ -130,7 +132,7 @@ BiliMonitor.exe stop            # 停止运行中的实例
 
 > 轮播（live_status=2）不算开播，不会误报【开播】。
 
-## 交互命令（命令行模式 `BiliMonitor.exe run`）
+## 交互命令（命令行模式 `监控室的老大爷.exe run`）
 
 在命令行窗口里输入命令回车：
 
@@ -183,7 +185,7 @@ BiliMonitor.exe stop            # 停止运行中的实例
 
 ## AI Agent 接口
 
-程序运行时在 `http://127.0.0.1:8790` 提供本地 JSON API，工具清单见 `ai/manifest.json`（也可 `GET /ai/manifest` 或 `BiliMonitor.exe ai` 获取）。
+程序运行时在 `http://127.0.0.1:8790` 提供本地 JSON API，工具清单见 `ai/manifest.json`（也可 `GET /ai/manifest` 或 `监控室的老大爷.exe ai` 获取）。
 
 常用接口：
 
@@ -222,10 +224,10 @@ curl -X POST http://127.0.0.1:8790/shutdown
 
 排查顺序建议：
 
-1. `BiliMonitor.exe status` 看 `llbot.onebot_ok` 是否为 `true`、`stats.source_errors` 有没有报错
+1. `监控室的老大爷.exe status` 看 `llbot.onebot_ok` 是否为 `true`、`stats.source_errors` 有没有报错
 2. 没收到消息：先 `test-push`，再看 `logs/monitor.log` 有没有 `推送失败`
 3. QQ 掉线：`qq status` 看 `login` 是否为空；可能需要重新扫码（`/status` 会给出 `llbot.qrcode` 路径）
-4. 数据源报错：`BiliMonitor.exe probe --mid 5055` 验证；B 站风控时动态/投稿会暂时失败，开播提醒不受影响
+4. 数据源报错：`监控室的老大爷.exe probe --mid 5055` 验证；B 站风控时动态/投稿会暂时失败，开播提醒不受影响
 
 ## 项目结构
 
@@ -258,11 +260,11 @@ build.bat
 
 ```bash
 pip install pyinstaller
-python -m PyInstaller --noconfirm --clean --onefile --console --name BiliMonitor --add-data "ai/manifest.json;ai" app.py
-copy dist\BiliMonitor.exe .
+python -m PyInstaller --noconfirm --clean --onefile --windowed --icon "assets\app.ico" --name BiliMonitor --add-data "ai/manifest.json;ai" --add-data "assets\app.ico;assets" --add-data "web;web" app.py
+copy dist\BiliMonitor.exe 监控室的老大爷.exe
 ```
 
-打包后只需分发 `BiliMonitor.exe` + `config.json`（以及你的 LLBot 目录），目标机器无需安装 Python。
+打包后只需分发 `监控室的老大爷.exe` + `config.json`（以及你的 LLBot 目录），目标机器无需安装 Python。
 
 ## 已知限制
 
