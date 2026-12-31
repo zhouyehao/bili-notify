@@ -1324,6 +1324,11 @@ class GuiShell:
     def _tick(self):
         if self._closing:
             return
+        # 再次双击程序 / 调用 API /show：把已有窗口从托盘或最小化状态叫回前台
+        ev = getattr(self.app, "show_event", None)
+        if ev is not None and ev.is_set():
+            ev.clear()
+            self.show_window()
         # 外部停止请求（BiliMonitor.exe stop / 控制 API /shutdown）也要把窗口关掉
         if getattr(self.app, "stop_event", None) is not None and self.app.stop_event.is_set():
             self._closing = True

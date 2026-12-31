@@ -84,12 +84,41 @@ class Monitor:
         self._users_mids = {str(u.get("mid")) for u in ((cfg.get("bilibili") or {}).get("users") or [])}
 
     # ---------------- 推送 ----------------
+    # QQ 协议端刚启动/掉线重登时连接会被拒，推送不能只试一次就丢掉
+    _PUSH_RETRY_DELAYS = (5, 10, 15, 20, 30, 30, 45, 60, 60, 60, 60, 90, 90, 120, 120, 150, 150, 180)
+
+    @staticmethod
+    def _is_transient_push_error(errs):
+        s = " ".join(errs or [])
+        keys = ("URLError", "Connection", "Timeout", "timed out", "refused", "reset",
+                "10061", "10053", "10054", "10060", "Remote end", "暂时不可用")
+        return any(k in s for k in keys)
+
+    def _retry_push(self, text, kind, images):
+        """连接类失败（QQ 协议端未就绪/登录失效）时后台重试，成功后计入 push_ok。"""
+        for delay in self._PUSH_RETRY_DELAYS:
+            time.sleep(delay)
+            errs = self.notifier.send_text(text, images=images)
+            self.stats["last_push_ts"] = int(time.time())
+            if not errs:
+                self.stats["push_ok"] += 1
+                LOG.info("已重试推送成功[%s]: %s", kind, text.replace("\n", " | "))
+                self._cache_stats()
+                return
+            self.stats["push_fail"] += 1
+            LOG.warning("推送重试仍失败[%s]: %s", kind, "; ".join(errs))
+            self._cache_stats()
+        LOG.error("推送多次重试仍失败，放弃[%s]: %s", kind, text.replace("\n", " | "))
+
     def emit(self, text, kind, images=None):
         errs = self.notifier.send_text(text, images=images)
         self.stats["last_push_ts"] = int(time.time())
         if errs:
             self.stats["push_fail"] += 1
-            LOG.error("推送失败[%s]: %s", kind, "; ".join(errs))
+            LOG.error("推送失败[%s]: %s（若为连接失败将自动重试）", kind, "; ".join(errs))
+            if self._is_transient_push_error(errs):
+                threading.Thread(target=self._retry_push, args=(text, kind, images),
+                                 name="push-retry", daemon=True).start()
         else:
             self.stats["push_ok"] += 1
             LOG.info("已推送[%s]: %s", kind, text.replace("\n", " | "))

@@ -38,6 +38,48 @@ from paths import APP_NAME, BASE_DIR, BUNDLE_DIR, CONFIG_FILE, LOG_DIR, STATE_FI
 
 LOG = logging.getLogger("app")
 
+# 单实例互斥锁句柄（Windows 命名互斥体；进程存活期间必须保持引用，不能释放）
+_SINGLE_LOCK_HANDLE = None
+
+
+def _single_instance_lock():
+    """尝试取得本数据目录的单实例锁。成功返回 True（并保持锁直到进程退出），已有实例在运行返回 False。
+
+    非 Windows 或取锁异常时一律返回 True（不阻塞正常启动）。
+    """
+    global _SINGLE_LOCK_HANDLE
+    if _SINGLE_LOCK_HANDLE is not None:
+        return True
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        import hashlib
+        tag = hashlib.sha1(BASE_DIR.lower().encode("utf-8", "replace")).hexdigest()[:12]
+        name = "Local\\BiliNotify-Single-%s" % tag
+        k32 = ctypes.windll.kernel32
+        k32.SetLastError(0)
+        handle = k32.CreateMutexW(None, False, name)
+        err = k32.GetLastError()
+        if not handle:
+            return True
+        if err == 183:  # ERROR_ALREADY_EXISTS：已有实例持有同名互斥体
+            k32.CloseHandle(handle)
+            return False
+        _SINGLE_LOCK_HANDLE = handle
+        return True
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _request_show_existing(cfg):
+    """请求已运行的实例把主窗口显示出来（POST /show）。成功返回 True。"""
+    try:
+        res = _api_request(cfg, "POST", "/show", timeout=5)
+        return bool(isinstance(res, dict) and res.get("ok"))
+    except Exception:  # noqa: BLE001
+        return False
+
 # 打包为无控制台（--windowed）时 sys.stdout / sys.stderr 为 None，这里兜底成空设备，
 # 避免任何 print() 调用在无控制台模式下报错。
 if sys.stdout is None:
@@ -266,6 +308,11 @@ class App:
         self.http_server = None
         self._poll_lock = threading.Lock()
         self._cfg_lock = threading.Lock()
+        self.show_event = threading.Event()  # 外部（再次双击/API /show）请求把窗口提到前台
+
+    def request_show(self):
+        """请图形界面把主窗口显示出来（线程安全，由 GUI 主线程轮询消费）。"""
+        self.show_event.set()
 
     # ---- 状态 ----
     def status(self):
@@ -540,6 +587,9 @@ class ControlHandler(BaseHTTPRequestHandler):
                 if path == "/qqbot/stop":
                     res = app.llbot.stop()
                     return self._send(200, {"ok": True, "result": res})
+                if path == "/show":
+                    app.request_show()
+                    return self._send(200, {"ok": True, "message": "已请求显示主窗口"})
                 if path == "/shutdown":
                     self._send(200, {"ok": True, "message": "正在退出"})
                     app.request_shutdown()
@@ -561,11 +611,23 @@ class ControlHandler(BaseHTTPRequestHandler):
         self._dispatch("PATCH")
 
 
+class _ControlServer(ThreadingHTTPServer):
+    """控制 API 服务器。
+
+    Windows 上 HTTPServer 默认 allow_reuse_address=True 会带 SO_REUSEADDR，
+    导致第二个实例也能绑定同一端口而不报错（多实例同时跑、抢着收请求）。
+    这里在 Windows 关闭端口复用，确保端口只能被一个实例占用（多一层保险，
+    主防线是启动时的单实例互斥锁）。
+    """
+    allow_reuse_address = (os.name != "nt")
+    daemon_threads = True
+
+
 def start_control_server(app):
     ctl = app.cfg.get("control") or {}
     host = ctl.get("host") or "127.0.0.1"
     port = int(ctl.get("port") or 8790)
-    srv = ThreadingHTTPServer((host, port), ControlHandler)
+    srv = _ControlServer((host, port), ControlHandler)
     srv.daemon_threads = True
     srv.app = app          # type: ignore[attr-defined]
     srv.api_token = ctl.get("token") or ""  # type: ignore[attr-defined]
@@ -930,6 +992,21 @@ def cmd_gui(args):
         except Exception:  # noqa: BLE001
             pass
         return 1
+    # 单实例：已有实例在跑时不再启动第二份，只把它窗口叫出来
+    if not _single_instance_lock():
+        LOG.info("检测到已有实例在运行，请求显示其主窗口后退出（本次不再启动）")
+        if _request_show_existing(cfg):
+            return 0
+        try:
+            import tkinter as tk
+            from tkinter import messagebox
+            r = tk.Tk()
+            r.withdraw()
+            messagebox.showinfo(APP_NAME, "已经有一个「%s」在运行了。\n请查看任务栏或右下角托盘图标（右键可退出）。" % APP_NAME)
+            r.destroy()
+        except Exception:  # noqa: BLE001
+            pass
+        return 0
     probs = validate_config(cfg)
     if probs:
         LOG.error("配置校验失败: %s", "; ".join(probs))
@@ -991,6 +1068,9 @@ def cmd_run(args):
     if probs:
         LOG.error("配置校验失败: %s", "; ".join(probs))
         return 1
+    if not _single_instance_lock():
+        LOG.error("已经有一个 %s 在运行，本次启动已取消（可用 status 查看，或先 stop 再启动）", APP_NAME)
+        return 2
     config_app = App(cfg, dry_run=getattr(args, "dry", False))
     try:
         start_control_server(config_app)
