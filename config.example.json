@@ -15,9 +15,9 @@
     "private_targets": [],
     "group_targets": []
   },
-  "interval_live": 60,
-  "interval_live_active": 30,
-  "interval_content": 180,
+  "interval_live": 40,
+  "interval_live_active": 20,
+  "interval_content": 60,
   "control": {"host": "127.0.0.1", "port": 8790, "token": ""},
   "qqbot": {"enabled": true, "dir": "../qqbot/llbot-cli", "webui_http": "http://127.0.0.1:3080", "account": ""}
 }

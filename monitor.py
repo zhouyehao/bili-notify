@@ -41,8 +41,12 @@ def fmt_duration(sec):
 
 
 def clip(text, n):
-    text = " ".join((text or "").split())
-    return text if len(text) <= n else text[:n] + "…"
+    """截断过长文本；保留原有换行（每行内折叠多余空白，去掉多余空行）。"""
+    lines = [" ".join(ln.split()) for ln in (text or "").splitlines()]
+    text = "\n".join(lines).strip()
+    while "\n\n\n" in text:
+        text = text.replace("\n\n\n", "\n\n")
+    return text if len(text) <= n else text[:n].rstrip() + "…"
 
 
 class Monitor:
@@ -158,8 +162,8 @@ class Monitor:
                 if info.get("area"):
                     extra.append("分区：%s" % info["area"])
                 cover = info.get("cover") or ""
-                self.emit("【开播】%s 开播了\n标题：%s\n%s直播间：%s"
-                          % (name, title or "（无标题）", ("\n".join(extra) + "\n") if extra else "", room_url),
+                self.emit("【开播】%s 开播了\n标题：%s\n%s"
+                          % (name, title or "（无标题）", "\n".join(extra)),
                           "live_on", images=[cover] if cover else None)
             elif now_live == 0 and int(prev.get("live") or 0) == 1:
                 since = int(prev.get("since") or 0)
@@ -168,7 +172,7 @@ class Monitor:
                                    "area": info.get("area") or "", "url": room_url,
                                    "cover": info.get("cover") or "", "room_id": info.get("roomid") or "",
                                    "round": bool(info.get("round"))}
-                self.emit("【下播】%s 下播了\n%s直播间：%s" % (name, dur, room_url), "live_off")
+                self.emit("【下播】%s 下播了\n%s" % (name, dur.rstrip("\n")), "live_off")
             else:
                 live_state[mid] = {"live": now_live, "since": (prev.get("since", 0) if now_live else 0), "title": title,
                                    "online": info.get("online") or 0, "area": info.get("area") or "",
@@ -176,7 +180,7 @@ class Monitor:
                                    "room_id": info.get("roomid") or "",
                                    "round": bool(info.get("round"))}
             self._cache_live(mid, name, live_state[mid])
-            time.sleep(2.5 if not quiet else 1.0)
+            time.sleep(0.5 if not quiet else 0.3)
         if not quiet:
             self.stats["last_live_poll"] = int(time.time())
             self.stats["live_polls"] += 1
@@ -207,14 +211,16 @@ class Monitor:
 
         # 刚加的账号（还没建基线）优先查，避免等待期间发的内容被基线吞掉
         users.sort(key=lambda u: 0 if _no_baseline(u) else 1)
+        # 投稿接口风控严：每 3 轮内容检测才查一次投稿（视频动态仍由动态接口实时覆盖）
+        self._content_round = getattr(self, "_content_round", 0) + 1
+        do_video = self._content_round % 3 == 1
         for u in users:
             mid, name = str(u["mid"]), u["name"]
-            if bcfg.get("watch_videos", True):
+            if wv and (do_video or mid not in vids_map):
                 self._check_videos(mid, name)
-                time.sleep(5)
-            if bcfg.get("watch_dynamics", True):
+            if wd:
                 self._check_dynamics(mid, name)
-                time.sleep(5)
+                time.sleep(0.5)
         if mcfg.get("enabled", True):
             self._check_maoguai()
         save_json(self.state_file, self.state)
@@ -226,8 +232,12 @@ class Monitor:
         vids = self.state.setdefault("videos", {})
         res = fetch_videos(mid)
         if isinstance(res, dict) and "error" in res:
-            self._source_err("video:%s" % name, res["error"])
-            LOG.warning("投稿获取失败 %s(%s): %s", name, mid, res["error"])
+            if res.get("risk") or "冷却" in res["error"]:
+                # 风控冷却属于已知限流，不算数据源故障，也不在界面报错
+                LOG.info("投稿接口冷却中 %s(%s): %s", name, mid, res["error"])
+            else:
+                self._source_err("video:%s" % name, res["error"])
+                LOG.warning("投稿获取失败 %s(%s): %s", name, mid, res["error"])
             return
         if not res:
             return
@@ -240,9 +250,10 @@ class Monitor:
             return
         fresh = sorted([x for x in res if x["pubdate"] > last], key=lambda x: x["pubdate"])
         for x in fresh:
-            self.emit("【新投稿】%s\n标题：%s\nhttps://www.bilibili.com/video/%s"
-                      % (name, x["title"], x["bvid"]), "video")
-            time.sleep(1.0)
+            cover = x.get("cover") or ""
+            self.emit("【新投稿】%s\n标题：%s" % (name, x["title"]),
+                      "video", images=[cover] if cover else None)
+            time.sleep(0.6)
         if fresh:
             vids[mid] = max(x["pubdate"] for x in fresh)
 
@@ -266,17 +277,21 @@ class Monitor:
             pics = [u for u in (x.get("pics") or []) if u]
             text = "【新动态】%s" % name
             body = clip(x.get("text") or "", 120)
-            if body:
+            title = (x.get("title") or "").strip()
+            if title:
+                rest = body[len(title):].lstrip("\n") if body.startswith(title) else body
+                text += "\n【%s】" % title
+                if rest:
+                    text += "\n" + rest
+            elif body:
                 text += "\n" + body
-            if not pics:
-                text += "\n" + x["url"]
             self.emit(text, "dynamic", images=pics[:6])
             # 视频投稿动态已推过，记下 bvid 时间，避免投稿接口稍后再推一遍
             if x.get("bvid") and int(x.get("ts") or 0) > 0:
                 vids = self.state.setdefault("videos", {})
                 if mid in vids and int(x["ts"]) > int(vids.get(mid) or 0):
                     vids[mid] = int(x["ts"])
-            time.sleep(1.0)
+            time.sleep(0.6)
         if fresh:
             seen_map[mid] = ([x["id"] for x in res] + seen)[:40]
 
@@ -301,9 +316,8 @@ class Monitor:
             text = "【毛怪帖子】%s\n标题：%s" % (m.get("name", "hanserLIVE"), x["title"] or "（无标题）")
             if body:
                 text += "\n内容：%s" % body
-            text += "\n%s" % x["url"]
             self.emit(text, "maoguai")
-            time.sleep(1.0)
+            time.sleep(0.6)
         if fresh:
             self.state["maoguai_seen"] = ([x["id"] for x in res] + seen)[:40]
 
@@ -340,21 +354,21 @@ class Monitor:
                 try:
                     with self._lock:
                         # 1) 开播检测：低频扫所有人
-                        if now - last_live >= self.cfg.get("interval_live", 60) or self._wake_live.is_set():
+                        if now - last_live >= self.cfg.get("interval_live", 40) or self._wake_live.is_set():
                             self._wake_live.clear()
                             self._check_live_locked()
                             last_live = time.time() + random.uniform(0, 6)
                             last_live_active = time.time()
                         # 2) 下播检测：只对开播中的人高频复查
                         elif self.any_live() and now - last_live_active >= self.cfg.get(
-                                "interval_live_active", 30) and not self.first_run:
+                                "interval_live_active", 20) and not self.first_run:
                             self._check_live_locked(only_live=True, quiet=True)
                             last_live_active = time.time() + random.uniform(0, 4)
                         # 3) 内容检测
-                        if now - last_content >= self.cfg.get("interval_content", 180) or self._wake_content.is_set():
+                        if now - last_content >= self.cfg.get("interval_content", 60) or self._wake_content.is_set():
                             self._wake_content.clear()
                             self._check_content_locked()
-                            last_content = time.time() + random.uniform(0, 15)
+                            last_content = time.time() + random.uniform(0, 4)
                         if self.first_run:
                             self.state["initialized"] = True
                             self.state["updated_at"] = int(time.time())

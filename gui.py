@@ -4,27 +4,55 @@
 只用标准库 tkinter，不引入任何第三方依赖；打包进单文件 exe 后双击即可出现窗口。
 界面直接操作同进程内的 App（Monitor + LLBotManager + 控制 API），不经过网络。
 """
+import logging
 import os
+import queue
 import sys
 import threading
 import time
+import urllib.parse
 import webbrowser
 import tkinter as tk
 from tkinter import messagebox, ttk
 
 from logutil import setup_logging
-from paths import APP_NAME, LOG_DIR, VERSION
+from paths import APP_NAME, BASE_DIR, BUNDLE_DIR, LOG_DIR, VERSION
+from tray import TrayIcon
 
+LOG = logging.getLogger("gui")
 FONT = "Microsoft YaHei UI"
 COL = {
     "bg": "#eef2f7", "card": "#ffffff", "border": "#dbe3ee", "text": "#1f2937",
     "muted": "#7b8794", "blue": "#00a1d6", "blue_dark": "#0284c7", "green": "#16a34a",
-    "red": "#e5484d", "amber": "#d97706", "row": "#f8fafc", "chip": "#e0f2fe",
+    "red": "#e5484d", "amber": "#d97706", "orange": "#f97316", "row": "#f8fafc", "chip": "#e0f2fe",
 }
 
 
 def _f(size=10, bold=False):
     return (FONT, size, "bold" if bold else "normal")
+
+
+def _icon_path():
+    """应用图标（打包后在 _MEIPASS/assets，源码运行在项目 assets/）。"""
+    for base in (BUNDLE_DIR, BASE_DIR):
+        p = os.path.join(base, "assets", "app.ico")
+        if os.path.exists(p):
+            return p
+    return ""
+
+
+def enable_dpi_awareness():
+    """让 Windows 按原生分辨率渲染界面（125%/150% 缩放时文字不再被拉伸发虚）。"""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)  # PROCESS_SYSTEM_DPI_AWARE
+        except Exception:  # noqa: BLE001
+            ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def hide_own_console():
@@ -54,12 +82,75 @@ class GuiShell:
         self._stop = threading.Event()
         self._closing = False
         self._live_widgets = {}
+        self._drag = None
         self._msg_after = None
+        self._tray = None
+        self._tray_q = queue.Queue()
+        self._tray_notified = False
         self._build_style()
         self._build_ui()
         self._load_config_to_ui()
         self._start_status_poller()
+        self._init_tray()
         self._tick()
+        self._poll_tray()
+
+    # ------------------------------------------------------------------ 托盘
+    def _init_tray(self):
+        """右下角托盘图标：左键恢复窗口，右键「显示主窗口 / 退出程序」。创建失败时退回旧的关闭询问框。"""
+        try:
+            self._tray = TrayIcon(
+                _icon_path(), APP_NAME,
+                on_show=lambda: self._tray_q.put("show"),
+                on_quit=lambda: self._tray_q.put("quit"),
+            )
+            if not self._tray.start():
+                LOG.warning("托盘图标创建失败: %s", getattr(self._tray, "error", ""))
+                self._tray = None
+            else:
+                LOG.info("托盘图标已创建")
+        except Exception:  # noqa: BLE001
+            LOG.exception("托盘图标创建异常")
+            self._tray = None
+
+    def _poll_tray(self):
+        """主线程轮询托盘线程发来的动作（Tk 不是线程安全的，所有 UI 操作都在主线程做）。"""
+        if self._closing:
+            return
+        try:
+            while True:
+                act = self._tray_q.get_nowait()
+                if act == "show":
+                    self.show_window()
+                elif act == "quit":
+                    self.quit_app()
+                    return
+        except queue.Empty:
+            pass
+        try:
+            self.root.after(150, self._poll_tray)
+        except tk.TclError:
+            pass
+
+    def show_window(self):
+        try:
+            self.root.deiconify()
+            self.root.state("normal")
+            self.root.lift()
+            self.root.focus_force()
+        except tk.TclError:
+            pass
+
+    def hide_to_tray(self):
+        """点 X：只隐藏窗口到右下角托盘，监控继续在后台跑。"""
+        try:
+            self.root.withdraw()
+        except tk.TclError:
+            return
+        self.set_msg("已最小化到托盘，后台继续监控（右键托盘图标 → 退出程序）")
+        if self._tray and not self._tray_notified:
+            self._tray_notified = True
+            self._tray.notify(APP_NAME, "仍在后台监控。\n右键右下角托盘图标 → 退出程序。")
 
     # ------------------------------------------------------------------ 样式
     def _build_style(self):
@@ -79,7 +170,13 @@ class GuiShell:
     # ------------------------------------------------------------------ 构建界面
     def _build_ui(self):
         r = self.root
-        r.title("%s 监控台 v%s" % (APP_NAME, VERSION))
+        r.title(APP_NAME)
+        try:
+            ico = _icon_path()
+            if ico:
+                r.iconbitmap(default=ico)
+        except Exception:  # noqa: BLE001
+            pass
         r.geometry("1200x890")
         r.minsize(1000, 720)
         r.configure(bg=COL["bg"])
@@ -89,13 +186,13 @@ class GuiShell:
         top.pack(fill="x", padx=12, pady=(12, 8))
         left = tk.Frame(top, bg=COL["card"])
         left.pack(side="left", padx=14, pady=10)
-        tk.Label(left, text="BiliNotify 监控台", font=_f(16, True), fg=COL["text"],
+        tk.Label(left, text=APP_NAME, font=_f(16, True), fg=COL["text"],
                  bg=COL["card"]).pack(anchor="w")
-        self.lbl_sub = tk.Label(left, text="", font=_f(9), fg=COL["muted"], bg=COL["card"])
-        self.lbl_sub.pack(anchor="w")
 
         right = tk.Frame(top, bg=COL["card"])
         right.pack(side="right", padx=12, pady=10)
+        self._btn(right, "cos监控老大爷", self.act_open_multiview, "#f97316", width=13).pack(
+            side="left", padx=(0, 10))
         self.pill_run = tk.Label(right, text="● 监控中", font=_f(10, True), fg=COL["green"],
                                  bg="#dcfce7", padx=10, pady=4)
         self.pill_run.pack(side="left", padx=4)
@@ -125,6 +222,14 @@ class GuiShell:
         # ---------- 右列 Notebook ----------
         self.nb = ttk.Notebook(body, width=430)
         self.nb.grid(row=0, column=1, sticky="nsew")
+        self._sidebar_collapsed = False
+        rail = tk.Frame(body, bg=COL["bg"])
+        rail.grid(row=0, column=2, sticky="ns")
+        self.btn_drawer = tk.Button(
+            rail, text="»\n收起", command=self.act_toggle_sidebar, font=_f(9),
+            bg="#e2e8f0", fg=COL["text"], activebackground="#cbd5e1", relief="flat",
+            bd=0, width=3, padx=2, pady=10, cursor="hand2", highlightthickness=0)
+        self.btn_drawer.pack(side="top", pady=14)
 
         self.tab_overview = tk.Frame(self.nb, bg=COL["card"])
         self.tab_freq = tk.Frame(self.nb, bg=COL["card"])
@@ -147,7 +252,7 @@ class GuiShell:
         bar.pack(fill="x", padx=12, pady=(0, 10))
         self.lbl_msg = tk.Label(bar, text="就绪", font=_f(9), fg=COL["muted"], bg=COL["card"])
         self.lbl_msg.pack(side="left", padx=12, pady=6)
-        self.lbl_refresh = tk.Label(bar, text="", font=_f(9), fg=COL["muted"], bg=COL["card"])
+        self.lbl_refresh = tk.Label(bar, text="v%s · 等待刷新" % VERSION, font=_f(9), fg=COL["muted"], bg=COL["card"])
         self.lbl_refresh.pack(side="right", padx=12, pady=6)
 
     def _card(self, parent, title, expand=False):
@@ -177,7 +282,7 @@ class GuiShell:
         wrap.pack(fill="x", pady=(0, 10))
         head = tk.Frame(wrap, bg=COL["card"])
         head.pack(fill="x", padx=12, pady=(8, 2))
-        tk.Label(head, text="直播状态（每 60 秒查开播；开播中每 30 秒复查下播）", font=_f(10, True),
+        tk.Label(head, text="直播状态", font=_f(10, True),
                  fg=COL["blue_dark"], bg=COL["card"]).pack(side="left")
         self.lbl_user_count = tk.Label(head, text="", font=_f(9), fg=COL["muted"], bg=COL["card"])
         self.lbl_user_count.pack(side="left", padx=8)
@@ -257,6 +362,180 @@ class GuiShell:
                                                      "meta": meta, "user": u, "box": box}
         self.lbl_user_count.configure(text="共 %d 位" % len(users))
         self._bind_live_wheel(self.live_inner)
+        self._bind_live_drag(self.live_inner)
+        self._fit_live_canvas()
+
+    def _bind_live_drag(self, widget):
+        """给卡片及内部文字标签绑定拖动排序事件（按钮除外，按钮保留点击功能）。"""
+        if isinstance(widget, tk.Button):
+            return
+        try:
+            widget.configure(cursor="fleur")
+        except tk.TclError:
+            pass
+        widget.bind("<ButtonPress-1>", self._drag_start, add="+")
+        widget.bind("<B1-Motion>", self._drag_motion, add="+")
+        widget.bind("<ButtonRelease-1>", self._drag_end, add="+")
+        for child in widget.winfo_children():
+            self._bind_live_drag(child)
+
+    def _drag_start(self, event):
+        """按下卡片：把卡片从网格里“拿起来”（悬浮跟随鼠标），原位留空。"""
+        w = event.widget
+        box0 = None
+        while w is not None:
+            for v in self._live_widgets.values():
+                if v["box"] is w:
+                    box0 = w
+                    break
+            if box0 is not None:
+                break
+            w = getattr(w, "master", None)
+        if box0 is None:
+            return
+        mid = None
+        for m, v in self._live_widgets.items():
+            if v["box"] is box0:
+                mid = m
+                break
+        if mid is None:
+            return
+        users = (self.app.cfg.get("bilibili") or {}).get("users") or []
+        mids = [str(u.get("mid")) for u in users]
+        if mid not in mids:
+            return
+        inner = self.live_inner
+        try:
+            inner.update_idletasks()
+            bw = max(box0.winfo_width(), 1)
+            bh = max(box0.winfo_height(), 1)
+            bx, by = box0.winfo_x(), box0.winfo_y()
+            inner_w = max(inner.winfo_width(), 1)
+            inner_h = max(inner.winfo_height(), 1)
+            # 固定容器尺寸，避免拿起来后网格塌缩导致其它卡片乱跳
+            inner.grid_propagate(False)
+            inner.configure(width=inner_w, height=inner_h)
+            box0.grid_forget()
+            box0.place(x=bx, y=by, width=bw, height=bh)
+            box0.lift()
+            box0.configure(highlightbackground=COL["blue"], highlightthickness=2)
+        except tk.TclError:
+            return
+        self._drag = {
+            "mid": mid, "order": mids, "x": event.x_root, "y": event.y_root,
+            "moved": False, "box": box0, "bw": bw, "bh": bh,
+            "off_x": event.x_root - box0.winfo_rootx(),
+            "off_y": event.y_root - box0.winfo_rooty(),
+            "inner_w": inner_w, "inner_h": inner_h,
+        }
+        self._regrid_with_hole(mids, mid)
+
+    def _drag_motion(self, event):
+        d = self._drag
+        if not d:
+            return
+        box = d["box"]
+        inner = self.live_inner
+        try:
+            ix, iy = inner.winfo_rootx(), inner.winfo_rooty()
+            px = event.x_root - ix - d["off_x"]
+            py = event.y_root - iy - d["off_y"]
+            px = max(0, min(px, max(0, d["inner_w"] - d["bw"])))
+            py = max(0, min(py, max(0, d["inner_h"] - d["bh"])))
+            box.place_configure(x=px, y=py)
+        except tk.TclError:
+            return
+        if not d["moved"] and abs(event.x_root - d["x"]) < 4 and abs(event.y_root - d["y"]) < 4:
+            return
+        others = [m for m in d["order"] if m != d["mid"]]
+        before = self._insert_index(others, event.x_root, event.y_root)
+        order = others[:before] + [d["mid"]] + others[before:]
+        if order != d["order"]:
+            d["order"] = order
+            d["moved"] = True
+            self._regrid_with_hole(order, d["mid"])
+
+    def _insert_index(self, others, px_root, py_root):
+        """按指针位置计算插入到第几个（行优先比较：卡片中心在指针之前则计数）。"""
+        before = 0
+        for m in others:
+            w = self._live_widgets.get(m)
+            if not w:
+                continue
+            b = w["box"]
+            try:
+                bx, by = b.winfo_rootx(), b.winfo_rooty()
+                bw, bh = b.winfo_width(), b.winfo_height()
+            except tk.TclError:
+                continue
+            if bw <= 0 or bh <= 0:
+                continue
+            cx, cy = bx + bw / 2.0, by + bh / 2.0
+            if py_root > cy + bh * 0.15:
+                before += 1
+            elif abs(py_root - cy) <= bh * 0.35 and px_root > cx - bw * 0.15:
+                before += 1
+        return before
+
+    def _regrid_with_hole(self, order, hole_mid):
+        """按 order 重排其余卡片，hole_mid 的位置留空（它正被鼠标拿着）。"""
+        new_widgets = {}
+        for i, mid in enumerate(order):
+            w = self._live_widgets.get(mid)
+            if not w:
+                continue
+            if mid != hole_mid:
+                try:
+                    row, col = divmod(i, self.LIVE_COLS)
+                    w["box"].grid_configure(row=row, column=col, sticky="nsew",
+                                            padx=4, pady=4)
+                except tk.TclError:
+                    pass
+            new_widgets[mid] = w
+        self._live_widgets = new_widgets
+
+    def _drag_end(self, event):
+        """松手：把卡片放进当前空位（吸附回网格），有移动则保存顺序。"""
+        d = self._drag
+        self._drag = None
+        if not d:
+            return
+        box = d["box"]
+        try:
+            box.place_forget()
+            box.configure(highlightbackground=COL["border"], highlightthickness=1)
+        except tk.TclError:
+            pass
+        try:
+            self.live_inner.grid_propagate(True)
+            self.live_inner.configure(width=0, height=0)
+        except tk.TclError:
+            pass
+        order = d["order"]
+        self._live_widgets = {m: self._live_widgets[m] for m in order if m in self._live_widgets}
+        for i, mid in enumerate(order):
+            w = self._live_widgets.get(mid)
+            if not w:
+                continue
+            try:
+                row, col = divmod(i, self.LIVE_COLS)
+                # 被拿起的卡片经过 grid_forget 会丢掉 sticky/padx/pady，这里必须重新指定，
+                # 否则落回网格后会缩成内容宽度、位置错乱。
+                w["box"].grid_configure(row=row, column=col, sticky="nsew", padx=4, pady=4)
+            except tk.TclError:
+                pass
+        self._fit_live_canvas()
+        if not d["moved"]:
+            return
+        users = (self.app.cfg.get("bilibili") or {}).get("users") or []
+        by_mid = {str(u.get("mid")): u for u in users}
+        new_users = [by_mid[m] for m in order if m in by_mid]
+        if len(new_users) != len(users) or [str(u.get("mid")) for u in new_users] == [str(u.get("mid")) for u in users]:
+            return
+        self.app.cfg.setdefault("bilibili", {})["users"] = new_users
+        self._patch({"bilibili": {"users": new_users}}, "已调整关注顺序")
+
+    def _fit_live_canvas(self):
         try:
             self.live_inner.update_idletasks()
             req_h = self.live_inner.winfo_reqheight()
@@ -268,15 +547,41 @@ class GuiShell:
 
     def _sync_users_view(self):
         """配置里的 UP 列表变了（界面添加/移除 或 外部 API 修改）就重建卡片。"""
+        if self._drag is not None:
+            return
         users = (self.app.cfg.get("bilibili") or {}).get("users") or []
         mids = [str(u.get("mid")) for u in users]
         if mids != list(self._live_widgets.keys()):
             self._rebuild_live_cards()
-        names = " / ".join(u.get("name") or str(u.get("mid")) for u in users)
+
+    def act_open_multiview(self):
+        """打开「cos监控老大爷」多路直播同屏页面（本机浏览器）。"""
+        ctl = self.app.cfg.get("control") or {}
+        host = ctl.get("host") or "127.0.0.1"
+        if host in ("0.0.0.0", "::", ""):
+            host = "127.0.0.1"
+        port = int(ctl.get("port") or 8790)
+        url = "http://%s:%s/multiview" % (host, port)
+        tok = ctl.get("token") or ""
+        if tok:
+            url += "?token=" + urllib.parse.quote(tok)
         try:
-            self.lbl_sub.configure(text="B站 %s 开播与投稿动态 · 毛怪 hanserLIVE 帖子 → QQ 推送" % names)
-        except tk.TclError:
-            pass
+            webbrowser.open(url)
+            self.set_msg("已打开多画面：cos监控老大爷", True)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showinfo("cos监控老大爷", "无法自动打开浏览器，请手动访问：\n%s" % url)
+            LOG.warning("打开多画面失败: %r", e)
+
+    def act_toggle_sidebar(self):
+        """右侧抽屉：收起 / 展开。"""
+        if self._sidebar_collapsed:
+            self.nb.grid()
+            self._sidebar_collapsed = False
+            self.btn_drawer.configure(text="»\n收起")
+        else:
+            self.nb.grid_remove()
+            self._sidebar_collapsed = True
+            self.btn_drawer.configure(text="«\n展开")
 
     def _open_room(self, u):
         live = (self._snapshot.get("live_now") or {}).get(u.get("name")) or {}
@@ -465,9 +770,6 @@ class GuiShell:
         self.lbl_content = tk.Label(inner, text="等待首次内容检查…", font=_f(9), fg=COL["text"],
                                     bg=COL["card"], anchor="w", justify="left")
         self.lbl_content.pack(fill="x")
-        self.lbl_errs = tk.Label(inner, text="", font=_f(9), fg=COL["red"], bg=COL["card"],
-                                 anchor="w", justify="left", wraplength=560)
-        self.lbl_errs.pack(fill="x", pady=(4, 0))
 
     # ------------------------------------------------------------------ 左列：推送目标
     def _build_targets_card(self, parent):
@@ -670,9 +972,9 @@ class GuiShell:
     # ------------------------------------------------------------------ 载入配置到界面
     def _load_config_to_ui(self):
         cfg = self.app.cfg
-        self.var_int_live.set(str(cfg.get("interval_live", 60)))
-        self.var_int_active.set(str(cfg.get("interval_live_active", 30)))
-        self.var_int_content.set(str(cfg.get("interval_content", 180)))
+        self.var_int_live.set(str(cfg.get("interval_live", 40)))
+        self.var_int_active.set(str(cfg.get("interval_live_active", 20)))
+        self.var_int_content.set(str(cfg.get("interval_content", 60)))
         b = cfg.get("bilibili") or {}
         self.var_watch_videos.set(bool(b.get("watch_videos", True)))
         self.var_watch_dyn.set(bool(b.get("watch_dynamics", True)))
@@ -1021,6 +1323,11 @@ class GuiShell:
         if getattr(self.app, "stop_event", None) is not None and self.app.stop_event.is_set():
             self._closing = True
             self._stop.set()
+            if self._tray:
+                try:
+                    self._tray.remove()
+                except Exception:  # noqa: BLE001
+                    pass
             try:
                 self.root.destroy()
             except tk.TclError:
@@ -1041,10 +1348,10 @@ class GuiShell:
 
     def _render(self, st):
         if not st:
-            self.lbl_refresh.configure(text="正在连接…")
+            self.lbl_refresh.configure(text="v%s · 正在连接…" % VERSION)
             return
         if not st.get("ok"):
-            self.lbl_refresh.configure(text="状态获取失败: %s" % st.get("error"))
+            self.lbl_refresh.configure(text="v%s · 状态获取失败: %s" % (VERSION, st.get("error")))
             return
         # 顶栏
         mon = self.app.monitor
@@ -1063,8 +1370,9 @@ class GuiShell:
         for _mid, w in self._live_widgets.items():
             info = live_now.get(w["user"].get("name")) or {}
             if info.get("live"):
-                w["dot"].configure(fg=COL["red"])
-                w["state"].configure(text="直播中", fg=COL["red"])
+                w["dot"].configure(fg=COL["green"])
+                w["state"].configure(text="开播中", fg=COL["green"])
+                w["box"].configure(highlightbackground=COL["green"], highlightthickness=2)
 
                 w["title"].configure(text=info.get("title") or "（无标题）")
                 bits = []
@@ -1075,13 +1383,15 @@ class GuiShell:
                     bits.append("已播 %s" % self._fmt_uptime(time.time() - since))
                 w["meta"].configure(text=" · ".join(bits) or ("房间 %s" % w["user"].get("room_id")))
             elif info.get("round"):
-                w["dot"].configure(fg=COL["amber"])
-                w["state"].configure(text="轮播中（非直播）", fg=COL["amber"])
+                w["dot"].configure(fg=COL["orange"])
+                w["state"].configure(text="轮播中（非直播）", fg=COL["orange"])
+                w["box"].configure(highlightbackground=COL["orange"], highlightthickness=2)
                 w["title"].configure(text=(info.get("title") or "（暂无标题信息）"))
                 w["meta"].configure(text="房间 %s" % (w["user"].get("room_id") or "-"))
             else:
                 w["dot"].configure(fg=COL["muted"])
                 w["state"].configure(text="未开播", fg=COL["muted"])
+                w["box"].configure(highlightbackground=COL["border"], highlightthickness=1)
                 w["title"].configure(text=(info.get("title") or "（暂无标题信息）"))
                 w["meta"].configure(text="房间 %s" % (w["user"].get("room_id") or "-"))
 
@@ -1124,11 +1434,8 @@ class GuiShell:
         if errs:
             txt = "\n".join("%s: %s" % (k, (v or {}).get("error")) for k, v in errs.items())
             self.ov_errs.configure(text=txt[:400], fg=COL["red"])
-            self.lbl_errs.configure(text="最近错误：" + "；".join(
-                "%s(%s)" % (k, self._fmt_ts((v or {}).get("ts"))) for k, v in errs.items())[:300])
         else:
             self.ov_errs.configure(text="无（所有数据源正常）", fg=COL["green"])
-            self.lbl_errs.configure(text="")
 
         # QQ 页
         q = self.qq_labels
@@ -1143,10 +1450,15 @@ class GuiShell:
                              if ll.get("onebot_ok") else "—")
         q["webui"].configure(text=ll.get("webui_url") or "—")
         q["onebot"].configure(text=((self.app.cfg.get("push") or {}).get("onebot_http") or "—"))
-        self.lbl_refresh.configure(text="最后刷新 %s" % time.strftime("%H:%M:%S"))
+        self.lbl_refresh.configure(text="v%s · 最后刷新 %s" % (VERSION, time.strftime("%H:%M:%S")))
 
-    # ------------------------------------------------------------------ 关闭
+    # ------------------------------------------------------------------ 关闭 / 退出
     def on_close(self):
+        """点窗口 X：只把窗口收进右下角托盘，监控继续在后台跑；要退出请右键托盘图标 → 退出程序。"""
+        if self._tray is not None:
+            self.hide_to_tray()
+            return
+        # 托盘创建失败（极少数环境）时退回旧的三选一对话框，保证还能退出程序
         ans = messagebox.askyesnocancel(
             "关闭 %s" % APP_NAME,
             "是 = 退出程序（停止监控）\n否 = 最小化窗口，继续在后台监控\n取消 = 返回",
@@ -1154,25 +1466,52 @@ class GuiShell:
         if ans is None:
             return
         if ans:
-            self.shutdown()
-            self.root.destroy()
+            self.quit_app()
         else:
             self.root.iconify()
 
-    def shutdown(self):
+    def quit_app(self):
+        """真正退出：先移除托盘图标，再停监控/控制 API、停掉本程序拉起的 QQ 协议端，关窗口。"""
+        if self._closing:
+            return
         self._closing = True
         self._stop.set()
+        LOG.info("退出程序（托盘菜单/关闭请求）")
+        if self._tray:
+            try:
+                self._tray.remove()
+            except Exception:  # noqa: BLE001
+                pass
         try:
             self.app.request_shutdown()
         except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.root.destroy()
+        except tk.TclError:
             pass
 
 
 def run_gui(app):
     """启动图形界面（阻塞直到窗口关闭）。"""
     hide_own_console()
+    enable_dpi_awareness()
     root = tk.Tk()
+    try:
+        # DPI 感知后 Tk 默认会按系统 DPI 放大字号，这里固定回 96dpi 基准，
+        # 保持原有布局尺寸不变，只让文字按原生像素清晰渲染。
+        root.tk.call("tk", "scaling", 96.0 / 72.0)
+    except tk.TclError:
+        pass
     shell = GuiShell(root, app)
     root.protocol("WM_DELETE_WINDOW", shell.on_close)
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        # 无论从哪条路径退出（窗口销毁 / 外部 stop / 异常），都确保托盘图标被移除
+        try:
+            if shell._tray:
+                shell._tray.remove()
+        except Exception:  # noqa: BLE001
+            pass
     return 0

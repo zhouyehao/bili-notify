@@ -1,15 +1,25 @@
 # -*- coding: utf-8 -*-
 """OneBot 11（LLBot / NapCat 等）HTTP 推送：给指定好友、指定群发消息（支持附带图片）。"""
 import base64
+import io
 import json
 import logging
+import time
 import urllib.request
+
+try:  # 可选依赖：本地压缩并保持原图比例（打包 exe 时已内置 Pillow）
+    from PIL import Image
+except Exception:  # noqa: BLE001
+    Image = None
 
 LOG = logging.getLogger("notify")
 
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
-THUMB_SUFFIX = "@320w_320h_1c.jpg"   # B站图片缩略图后缀（原图几百 KB → 十几 KB）
+THUMB_SUFFIX = "@480w.jpg"            # B站服务端缩略图：只按宽度缩放，保持原比例、不裁剪
+CROP_SUFFIX = "@320w_320h_1c.jpg"     # 兜底：个别 png 源只有这种裁成方形的变体可用
+MAX_WIDTH = 640                       # 本地压缩后的最大宽度（保持长宽比）
+MAX_BYTES = 4_000_000
 MAX_IMAGES = 6
 
 
@@ -38,24 +48,74 @@ def _download(url, referer, timeout, max_bytes=1500000):
     return raw
 
 
+def _shrink_image(raw, max_width=MAX_WIDTH):
+    """本地按宽度等比缩小并转 JPEG；保持原始长宽比，绝不裁剪。没有 Pillow 时原样返回。"""
+    if Image is None:
+        return raw
+    try:
+        im = Image.open(io.BytesIO(raw))
+        im.load()
+        w, h = im.size
+        if w <= 0 or h <= 0:
+            return raw
+        if w > max_width:
+            nh = max(1, int(round(h * max_width / float(w))))
+            im = im.resize((max_width, nh), Image.LANCZOS)
+        if im.mode in ("RGBA", "LA", "P"):
+            im = im.convert("RGBA")
+            bg = Image.new("RGB", im.size, (255, 255, 255))
+            bg.paste(im, mask=im.split()[-1])
+            im = bg
+        elif im.mode != "RGB":
+            im = im.convert("RGB")
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=85, optimize=True)
+        out = buf.getvalue()
+        return out if out else raw
+    except Exception as e:  # noqa: BLE001
+        LOG.debug("本地压缩失败，使用原图: %r", e)
+        return raw
+
+
 def fetch_image_b64(url, referer="https://www.bilibili.com/", timeout=12):
-    """下载图片并转 base64（先试缩略图，失败退回原图；再失败返回 None）。"""
+    """下载图片并转 base64。
+
+    候选顺序（https 优先、http 兜底）：
+      1) 服务端等比缩略图 @480w.jpg（不裁剪）
+      2) 原图
+      3) 方形裁切 @320w_320h_1c.jpg（仅作最后兜底）
+    下载后再用 Pillow 按宽度等比压缩成 JPEG，保证长宽比与画面完整。
+    B站新上传的图偶尔首次 403，最多重试 2 轮。
+    """
     if not url:
         return None
     if url.startswith("//"):
         url = "https:" + url
-    raw = None
-    try:
-        raw = _download(thumb_url(url), referer, timeout)
-    except Exception:  # noqa: BLE001
-        raw = None
-    if raw is None:
-        try:
-            raw = _download(url, referer, timeout)
-        except Exception as e:  # noqa: BLE001
-            LOG.warning("图片下载失败 %s: %r", url, e)
-            return None
-    return base64.b64encode(raw).decode("ascii") if raw else None
+    alt = "https://" + url[len("http://"):] if url.startswith("http://") else url
+    cands = []
+    for u in (alt, url):
+        base = u.split("?", 1)[0]
+        if "hdslb.com" in base and "@" not in base.rsplit("/", 1)[-1]:
+            for c in (base + THUMB_SUFFIX, base, base + CROP_SUFFIX):
+                if c not in cands:
+                    cands.append(c)
+        elif u not in cands:
+            cands.append(u)
+    last_err = None
+    for attempt in range(2):
+        for c in cands:
+            try:
+                raw = _download(c, referer, timeout, max_bytes=MAX_BYTES)
+            except Exception as e:  # noqa: BLE001
+                last_err = e
+                raw = None
+            if raw:
+                raw = _shrink_image(raw)
+                return base64.b64encode(raw).decode("ascii")
+        if attempt == 0:
+            time.sleep(1.0)
+    LOG.warning("图片下载失败 %s: %r", url, last_err)
+    return None
 
 
 def build_message(text, images_b64=None):

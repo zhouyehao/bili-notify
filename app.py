@@ -33,9 +33,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from logutil import setup_logging
 from monitor import Monitor, load_json, save_json, clip
 from notify import Notifier, onebot_call
+import multiview
 from paths import APP_NAME, BASE_DIR, BUNDLE_DIR, CONFIG_FILE, LOG_DIR, STATE_FILE, VERSION
 
 LOG = logging.getLogger("app")
+
+# 打包为无控制台（--windowed）时 sys.stdout / sys.stderr 为 None，这里兜底成空设备，
+# 避免任何 print() 调用在无控制台模式下报错。
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 
 def _fix_stdio_encoding():
@@ -186,7 +194,8 @@ class LLBotManager:
             log_path = os.path.join(self.log_dir, "llbot.log")
             try:
                 f = open(log_path, "ab")
-                flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                flags = (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                         | getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 self.proc = subprocess.Popen(["cmd", "/c", "LuckyLillia.cmd"], cwd=self.dir,
                                              stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
                                              creationflags=flags)
@@ -215,7 +224,8 @@ class LLBotManager:
                 return {"stopped": False, "reason": "not_managed_by_this_app"}
             pid = self.proc.pid
             try:
-                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=15)
+                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=15,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             except Exception as e:  # noqa: BLE001
                 LOG.warning("停止 LLBot 失败: %r", e)
                 return {"stopped": False, "reason": "kill_failed", "error": repr(e)}
@@ -400,7 +410,7 @@ def _probe_sample(res, n):
 # 控制 API（供 AI Agent / 脚本）
 # ======================================================================
 class ControlHandler(BaseHTTPRequestHandler):
-    server_version = "%s/%s" % (APP_NAME, VERSION)
+    server_version = "BiliNotify/%s" % VERSION
 
     def log_message(self, fmt, *args):  # noqa: A003
         LOG.info("API %s", fmt % args)
@@ -432,6 +442,22 @@ class ControlHandler(BaseHTTPRequestHandler):
             return json.loads(raw.decode("utf-8"))
         except Exception:  # noqa: BLE001
             return None
+
+    def _serve_web(self, rel):
+        """返回 web 目录下的静态文件（HTML/JS）。"""
+        data = multiview.read_web_file(rel)
+        if data is None:
+            return self._send(404, {"ok": False, "error": "文件不存在: %s" % rel})
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", multiview.content_type_for(rel))
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+        except Exception:  # noqa: BLE001
+            pass
+        return None
 
     def _send(self, code, obj):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -471,6 +497,21 @@ class ControlHandler(BaseHTTPRequestHandler):
                     return self._send(*app.probe(int(mid) if mid else None))
                 if path == "/qqbot/status":
                     return self._send(200, {"ok": True, "llbot": app.llbot.status()})
+                if path in ("/multiview", "/multiview/index.html"):
+                    return self._serve_web("multiview.html")
+                if path.startswith("/multiview/static/"):
+                    return self._serve_web(path[len("/multiview/static/"):])
+                if path == "/multiview/rooms":
+                    tok = (qs.get("token") or [""])[0] or (getattr(self.server, "api_token", "") or "")
+                    return self._send(200, {"ok": True, "rooms": multiview.rooms(app, tok)})
+                if path == "/multiview/stream":
+                    rid = (qs.get("room_id") or ["0"])[0]
+                    tok = (qs.get("token") or [""])[0] or (getattr(self.server, "api_token", "") or "")
+                    return self._send(200, multiview.stream_info(rid, tok))
+                if path == "/multiview/proxy":
+                    u = (qs.get("u") or [""])[0]
+                    rid = (qs.get("rid") or [""])[0]
+                    return multiview.proxy_stream(self, u, rid)
                 return self._send(404, {"ok": False, "error": "未知路径: %s" % path})
 
             if method in ("POST", "PATCH"):
@@ -592,19 +633,19 @@ def wizard(app=None):
     s = input("3) 机器人小号 QQ（仅用于显示核对，当前 %s）: " % (qq.get("account") or "未设置")).strip()
     if s:
         qq["account"] = "".join(ch for ch in s if ch.isdigit())
-    cur_live = cfg.get("interval_live", 60)
+    cur_live = cfg.get("interval_live", 40)
     s = input("4) 开播/下播检查间隔（秒，当前 %s）: " % cur_live).strip()
     if s.isdigit():
         cfg["interval_live"] = max(10, int(s))
-    cur_content = cfg.get("interval_content", 180)
+    cur_content = cfg.get("interval_content", 60)
     s = input("5) 投稿/动态/帖子检查间隔（秒，当前 %s）: " % cur_content).strip()
     if s.isdigit():
         cfg["interval_content"] = max(30, int(s))
     patch = {"push": {"private_targets": push.get("private_targets") or [],
                       "group_targets": push.get("group_targets") or []},
              "qqbot": {"account": qq.get("account") or ""},
-             "interval_live": cfg.get("interval_live", 60),
-             "interval_content": cfg.get("interval_content", 180)}
+             "interval_live": cfg.get("interval_live", 40),
+             "interval_content": cfg.get("interval_content", 60)}
     if app:
         code, obj = app.patch_config(patch)
         if not obj.get("ok"):
@@ -709,7 +750,7 @@ class InteractiveShell(threading.Thread):
             self._target_cmd(p[1].lower(), [c] + p[2:])
         elif c == "freq":
             if len(p) == 1:
-                print("  开播检查间隔: %ss  内容检查间隔: %ss" % (cfg.get("interval_live", 60), cfg.get("interval_content", 180)))
+                print("  开播检查间隔: %ss  内容检查间隔: %ss" % (cfg.get("interval_live", 40), cfg.get("interval_content", 60)))
             elif len(p) >= 3 and p[1].lower() in ("live", "content") and p[2].isdigit():
                 key = "interval_live" if p[1].lower() == "live" else "interval_content"
                 val = max(10 if key == "interval_live" else 30, int(p[2]))
@@ -918,8 +959,20 @@ def cmd_gui(args):
     finally:
         app.stop_event.set()
         if app.http_server:
-            app.http_server.shutdown()
+            try:
+                app.http_server.shutdown()
+            except Exception:  # noqa: BLE001
+                pass
+        # 本程序拉起的 QQ 协议端一并停掉，不在后台留下进程（外部已在跑的 LLBot 不受影响）
+        try:
+            app.llbot.stop(wait=3)
+        except Exception:  # noqa: BLE001
+            LOG.warning("停止 QQ 协议端时出错", exc_info=True)
         LOG.info("%s 已退出", APP_NAME)
+        # 兜底：若仍有非守护线程/句柄拖住进程，1.2 秒后强制结束，保证「退出」是真的退出
+        timer = threading.Timer(1.2, lambda: os._exit(0))
+        timer.daemon = True
+        timer.start()
     return 0
 
 

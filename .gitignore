@@ -13,6 +13,7 @@ dist/
 build/
 *.spec
 BiliMonitor.exe
+监控室的老大爷.exe
 __pycache__/
 *.pyc
 

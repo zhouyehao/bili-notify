@@ -84,6 +84,7 @@ def _parse_arc_list(arr):
             "bvid": bvid,
             "title": a.get("title") or "",
             "pubdate": int(a.get("pubdate") or a.get("ctime") or 0),
+            "cover": a.get("pic") or "",
         })
     return out
 
@@ -113,7 +114,7 @@ def fetch_videos(mid, ps=8):
         last_err = "code=%s %s" % (d.get("code"), d.get("message"))
     except Exception as e:  # noqa: BLE001
         last_err = repr(e)
-    if "412" not in last_err:
+    if not any(k in last_err for k in ("412", "风控", "-352")):
         # 非风控错误，稍等再试一次主接口
         time.sleep(4)
         try:
@@ -140,8 +141,10 @@ def fetch_videos(mid, ps=8):
             last_err = "code=%s %s" % (d.get("code"), d.get("message"))
     except Exception as e:  # noqa: BLE001
         last_err = repr(e)
-    if "412" in last_err or "风控" in last_err:
+    if "412" in last_err or "风控" in last_err or "-352" in last_err:
         _VIDEOS_BLOCK_UNTIL[0] = time.time() + 900
+        return {"error": "投稿接口触发风控（%s），冷却 15 分钟后自动重试" % last_err,
+                "risk": True}
     return {"error": last_err}
 
 
@@ -157,9 +160,11 @@ def fetch_dynamics(mid, limit=6):
     for attempt in range(2):
         got = {}
         res_a = _fetch_dynamics_polymer(mid, 12)
+        poly_ok = False
         if isinstance(res_a, dict):
             last_err = res_a.get("error") or last_err
         else:
+            poly_ok = bool(res_a)
             for x in res_a:
                 if x.get("id"):
                     got[x["id"]] = x
@@ -177,8 +182,20 @@ def fetch_dynamics(mid, limit=6):
                         old["text"] = x["text"]
                     if not old.get("pics") and x.get("pics"):
                         old["pics"] = x["pics"]
+                    if not old.get("title") and x.get("title"):
+                        old["title"] = x["title"]
         if got:
             items = sorted(got.values(), key=lambda x: _id_num(x.get("id")), reverse=True)
+            if not poly_ok:
+                # polymer 被风控静默时，opus 列表只有标题，逐条查详情补全正文
+                for x in items[:6]:
+                    det = _fetch_opus_detail(x["id"])
+                    if isinstance(det, dict) and det.get("text"):
+                        if len(det["text"]) > len(x.get("text") or ""):
+                            x["text"] = det["text"]
+                        if det.get("title"):
+                            x["title"] = det["title"]
+                    time.sleep(0.15)
             return items[:limit]
         if attempt == 0:
             time.sleep(6)
@@ -213,6 +230,7 @@ def _fetch_dynamics_polymer(mid, limit=12):
             url = "https://t.bilibili.com/%s" % it.get("id_str")
             pics = []
             bvid = ""
+            dtitle = ""
             if major.get("archive"):
                 a = major["archive"]
                 bvid = a.get("bvid") or ""
@@ -223,7 +241,13 @@ def _fetch_dynamics_polymer(mid, limit=12):
             elif major.get("opus"):
                 o = major["opus"]
                 summary = ((o.get("summary") or {}).get("text") or "").strip()
-                if summary:
+                otitle = (o.get("title") or "").strip()
+                dtitle = otitle
+                if otitle and summary and otitle not in summary:
+                    text = otitle + "\n" + summary
+                elif otitle:
+                    text = otitle
+                elif summary:
                     text = summary
                 for pp in (o.get("pics") or []):
                     pu = pp.get("url") if isinstance(pp, dict) else None
@@ -241,6 +265,7 @@ def _fetch_dynamics_polymer(mid, limit=12):
                 "url": url,
                 "pics": pics,
                 "bvid": bvid,
+                "title": dtitle,
             })
         return out
     except Exception as e:  # noqa: BLE001
@@ -248,7 +273,8 @@ def _fetch_dynamics_polymer(mid, limit=12):
 
 
 def _fetch_dynamics_opus(mid, limit=20):
-    """图文动态列表（opus feed），稳定但无时间戳、不含视频投稿动态。"""
+    """图文动态列表（opus feed），稳定但无时间戳、不含视频投稿动态；
+    且 content 只有标题不带正文 —— 正文需靠 polymer 或详情接口补齐。"""
     try:
         d = _bili.get_json(
             "https://api.bilibili.com/x/polymer/web-dynamic/v1/opus/feed/space"
@@ -272,10 +298,53 @@ def _fetch_dynamics_opus(mid, limit=20):
                 "text": (it.get("content") or "").strip(),
                 "url": "https://www.bilibili.com/opus/%s" % oid,
                 "pics": [pic] if pic else [],
+                "title": "",
             })
         return out
     except Exception as e:  # noqa: BLE001
         return {"error": repr(e)}
+
+
+def _fetch_opus_detail(oid):
+    """图文动态详情：返回完整正文（标题 + 段落文字），失败返回 None。"""
+    try:
+        d = _bili.get_json(
+            "https://api.bilibili.com/x/polymer/web-dynamic/v1/opus/detail"
+            "?timezone_offset=-480&id=%s" % oid,
+            referer="https://www.bilibili.com/opus/%s" % oid)
+        if d.get("code") != 0:
+            return None
+        mods = ((d.get("data") or {}).get("item") or {}).get("modules") or []
+        title, parts = "", []
+        for m in mods:
+            if not isinstance(m, dict):
+                continue
+            t = m.get("module_type")
+            if t == "MODULE_TYPE_TITLE":
+                title = ((m.get("module_title") or {}).get("text") or "").strip()
+            elif t == "MODULE_TYPE_CONTENT":
+                paras = ((m.get("module_content") or {}).get("paragraphs") or [])
+                for p in paras:
+                    nodes = ((p.get("text") or {}).get("nodes") or []) if isinstance(p, dict) else []
+                    words = []
+                    for n in nodes:
+                        w = ((n.get("word") or {}).get("words") if isinstance(n, dict) else None)
+                        if w:
+                            words.append(w)
+                    line = "".join(words).strip()
+                    if line:
+                        parts.append(line)
+        text = title
+        body = "\n".join(parts)
+        if body and title and title not in body:
+            text = title + "\n" + body
+        elif body:
+            text = body
+        if not text:
+            return None
+        return {"title": title, "text": text}
+    except Exception:  # noqa: BLE001
+        return None
 
 
 # ---------- 毛怪俱乐部 hanserLIVE 帖子 ----------

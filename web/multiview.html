@@ -1,0 +1,618 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>cos监控老大爷 · 多路直播同屏</title>
+<style>
+  :root { --bar: 52px; --accent: #38bdf8; --bg: #0b0f16; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: #e2e8f0;
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; overflow: hidden; }
+  body { display: flex; flex-direction: column; }
+  #top { position: relative; flex: 0 0 auto; min-height: var(--bar); z-index: 1000;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 12px;
+    background: #0f172a; border-bottom: 1px solid #1e293b; }
+  #top .brand { font-size: 16px; font-weight: 700; white-space: nowrap; }
+  #top .brand span { font-size: 11px; font-weight: 400; color: #64748b; margin-left: 6px; }
+  #top .btns { display: flex; gap: 4px; flex-wrap: wrap; }
+  #top button { background: #1e293b; color: #cbd5e1; border: 1px solid #334155; border-radius: 6px;
+    padding: 5px 10px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+  #top button:hover { background: #334155; color: #fff; }
+  #top button.on { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  #top .right { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+  #top .chk { font-size: 12px; color: #94a3b8; display: flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; }
+  #btnMaster.on { background: #16a34a; border-color: #22c55e; color: #fff; }
+  #stage { position: relative; flex: 1 1 auto; min-height: 0; width: 100%; background: var(--bg); overflow: hidden; }
+  #empty { position: absolute; left: 0; right: 0; top: 45%; text-align: center; color: #64748b; font-size: 15px; pointer-events: none; display: none; }
+  .tile { position: absolute; background: #000; border-radius: 10px; overflow: hidden;
+    box-shadow: 0 0 0 1px #1e293b; transition: box-shadow .15s, transform .15s; }
+  .tile.hidden { display: none; }
+  .tile.live { box-shadow: 0 0 0 1px #16a34a; }
+  .tile.dragging { box-shadow: 0 12px 32px rgba(0,0,0,.7), 0 0 0 2px var(--accent); transform: scale(1.012); z-index: 2000 !important; }
+  .tile.focused { box-shadow: 0 0 0 2px var(--accent); }
+  .wrap { position: absolute; inset: 0; background: #000; }
+  .tile video { width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
+  .tile .cover { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .78; display: none; }
+  .tile.offline .cover { display: block; }
+  .tile .overlay { position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+    flex-direction: column; gap: 6px; color: #f1f5f9; font-weight: 700; font-size: 15px; text-shadow: 0 2px 10px #000; pointer-events: none; padding: 30px 12px 12px; text-align: center; }
+  .tile.offline .overlay { display: flex; }
+  .tile .overlay small { font-weight: 400; opacity: .85; font-size: 12px; max-width: 90%; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .tile .overlay .round-btn { pointer-events: auto; margin-top: 6px; background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.35); color: #f8fafc; border-radius: 6px; padding: 5px 12px; font-size: 12px; cursor: pointer; text-decoration: none; display: none; }
+  .tile .overlay .round-btn:hover { background: rgba(56,189,248,.45); border-color: #38bdf8; }
+  .tile-head { position: absolute; top: 0; left: 0; right: 0; height: 30px; display: flex; align-items: center; gap: 6px;
+    padding: 0 6px; background: linear-gradient(180deg, rgba(0,0,0,.78), rgba(0,0,0,.15)); z-index: 5; cursor: move;
+    user-select: none; -webkit-user-select: none; touch-action: none; font-size: 12px; }
+  .tile-head .dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; flex: 0 0 auto; }
+  .tile.live .tile-head .dot { background: #22c55e; box-shadow: 0 0 6px #22c55e; }
+  .tile-head .nm { font-weight: 700; white-space: nowrap; max-width: 30%; overflow: hidden; text-overflow: ellipsis; }
+  .tile-head .ti { flex: 1; min-width: 0; opacity: .7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile-head .st { font-size: 11px; opacity: .85; white-space: nowrap; }
+  .tile-head .ctl { display: flex; align-items: center; gap: 3px; flex: 0 0 auto; }
+  .tile-head button { background: rgba(255,255,255,.14); border: 0; color: #e2e8f0; border-radius: 4px; padding: 2px 6px; cursor: pointer; font-size: 12px; line-height: 1.3; }
+  .tile-head button:hover { background: rgba(255,255,255,.32); }
+  .tile-head input[type=range] { width: 64px; accent-color: var(--accent); cursor: pointer; }
+  .tile-head .mute { min-width: 26px; }
+  .tile:not(.unmuted) .mute { opacity: .75; }
+  .resize { position: absolute; right: 0; bottom: 0; width: 20px; height: 20px; cursor: nwse-resize; z-index: 6; touch-action: none;
+    background: linear-gradient(135deg, transparent 50%, rgba(255,255,255,.55) 50%); }
+  #addMenu { position: fixed; top: 56px; right: 120px; width: 280px; max-height: 70vh; overflow: auto; background: #0f172a;
+    border: 1px solid #334155; border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.6); padding: 8px; z-index: 3000; display: none; }
+  #addMenu .row { display: flex; align-items: center; gap: 8px; padding: 6px; border-radius: 6px; }
+  #addMenu .row:hover { background: #1e293b; }
+  #addMenu .rn { flex: 1; min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #addMenu .rd { width: 8px; height: 8px; border-radius: 50%; background: #64748b; flex: 0 0 auto; }
+  #addMenu .rd.live { background: #22c55e; }
+  #addMenu button { background: #0284c7; color: #fff; border: 0; border-radius: 5px; padding: 3px 8px; font-size: 12px; cursor: pointer; }
+  #addMenu button:disabled { background: #334155; color: #64748b; cursor: default; }
+  #toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: rgba(15,23,42,.92);
+    border: 1px solid #334155; color: #e2e8f0; padding: 8px 16px; border-radius: 999px; font-size: 13px; z-index: 4000;
+    opacity: 0; transition: opacity .25s; pointer-events: none; }
+  #toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div id="top">
+  <div class="brand">🧓 cos监控老大爷<span>多路直播同屏</span></div>
+  <div class="btns" id="layoutBtns">
+    <button data-layout="auto" class="on" title="按画面数量自动排布">自动</button>
+    <button data-layout="1" title="只显示第一个画面并铺满">1 全屏</button>
+    <button data-layout="2" title="两路并排（多路时每行 2 个）">2 并排</button>
+    <button data-layout="3" title="三路并排（多路时每行 3 个）">3 并排</button>
+    <button data-layout="3tri" title="1 个大画面 + 右侧小画面（三角形）">1 大 2 小</button>
+    <button data-layout="4" title="四路田字格">田字格</button>
+  </div>
+  <div class="right">
+    <button id="btnMaster" title="一键开启/关闭所有画面的声音">🔊 一键有声</button>
+    <button id="btnAdd" title="把被监控的 UP 加入画面">＋ 添加画面</button>
+    <label class="chk"><input type="checkbox" id="chkAuto" checked> 新开播自动上屏</label>
+    <button id="btnFull" title="切换浏览器全屏 (F11 也可)">⛶ 全屏</button>
+  </div>
+</div>
+<div id="stage"></div>
+<div id="empty">当前没有在播的 UP 主，开播后画面会自动出现在这里。</div>
+<div id="addMenu"></div>
+<div id="toast"></div>
+
+<script src="/multiview/static/vendor/mpegts.min.js"></script>
+<script>
+(function () {
+  'use strict';
+  var token = new URLSearchParams(location.search).get('token') || '';
+  var stage = document.getElementById('stage');
+  var tiles = new Map();       // mid -> tile
+  var rooms = [];              // 最新房间状态
+  var layoutMode = 'auto';
+  var dismissed = new Set();   // 用户手动关掉的 UP，下播前不再自动上屏
+  var zseq = 10;
+  var refreshTimer = null;
+
+  function $(s) { return document.querySelector(s); }
+  function qsAll(s, root) { return Array.prototype.slice.call((root || document).querySelectorAll(s)); }
+
+  function withToken(path) {
+    if (!token) return path;
+    return path + (path.indexOf('?') >= 0 ? '&' : '?') + 'token=' + encodeURIComponent(token);
+  }
+  async function api(path) {
+    var r = await fetch(withToken(path));
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }
+  function toast(msg) {
+    var el = $('#toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(el._t);
+    el._t = setTimeout(function () { el.classList.remove('show'); }, 2200);
+  }
+
+  // ------------------------------------------------------------ 布局
+  function gridLayout(n, cols) {
+    var rows = Math.ceil(n / cols), rects = [];
+    for (var i = 0; i < n; i++) {
+      var r = Math.floor(i / cols), c = i % cols;
+      rects.push({ x: c / cols, y: r / rows, w: 1 / cols, h: 1 / rows });
+    }
+    return rects;
+  }
+  function triLayout(n) {
+    if (n < 2) return [{ x: 0, y: 0, w: 1, h: 1 }];
+    var rects = [{ x: 0, y: 0, w: 0.5, h: 1 }];
+    var rest = n - 1;
+    for (var i = 0; i < rest; i++) rects.push({ x: 0.5, y: i / rest, w: 0.5, h: 1 / rest });
+    return rects;
+  }
+  function rectsFor(mode, n) {
+    if (mode === 'auto') {
+      if (n <= 1) return [{ x: 0, y: 0, w: 1, h: 1 }];
+      if (n === 2) return gridLayout(n, 2);
+      if (n === 3) return gridLayout(n, 3);
+      if (n === 4) return gridLayout(n, 2);
+      return gridLayout(n, Math.ceil(Math.sqrt(n)));
+    }
+    if (mode === '2') return gridLayout(n, 2);
+    if (mode === '3') return gridLayout(n, 3);
+    if (mode === '3tri') return triLayout(n);
+    if (mode === '4') return gridLayout(n, 2);
+    return gridLayout(n, Math.max(1, Math.ceil(Math.sqrt(n))));
+  }
+  function setRect(t, r) {
+    t.rect = { x: r.x, y: r.y, w: r.w, h: r.h };
+    var s = t.el.style;
+    s.left = 'calc(' + (r.x * 100) + '% + 2px)';
+    s.top = 'calc(' + (r.y * 100) + '% + 2px)';
+    s.width = 'calc(' + (r.w * 100) + '% - 4px)';
+    s.height = 'calc(' + (r.h * 100) + '% - 4px)';
+  }
+  function applyLayout(mode) {
+    var mids = Array.from(tiles.keys());
+    if (!mids.length) { layoutMode = mode; return; }
+    layoutMode = mode;
+    if (mode === '1') {
+      mids.forEach(function (m, i) {
+        var t = tiles.get(m);
+        t.el.classList.toggle('hidden', i !== 0);
+        if (i === 0) setRect(t, { x: 0, y: 0, w: 1, h: 1 });
+      });
+    } else {
+      var rects = rectsFor(mode, mids.length);
+      mids.forEach(function (m, i) {
+        var t = tiles.get(m);
+        t.el.classList.remove('hidden');
+        setRect(t, rects[i] || { x: 0, y: 0, w: 1, h: 1 });
+      });
+    }
+    qsAll('#layoutBtns button').forEach(function (b) {
+      b.classList.toggle('on', b.dataset.layout === mode);
+    });
+  }
+  function clearLayoutHighlight() {
+    layoutMode = 'custom';
+    qsAll('#layoutBtns button').forEach(function (b) { b.classList.remove('on'); });
+  }
+
+  // ------------------------------------------------------------ 画面
+  function setStatus(t, text) {
+    if (t.el && t.el.parentNode) t.el.querySelector('.st').textContent = text || '';
+  }
+  function updateEmpty() {
+    $('#empty').style.display = tiles.size ? 'none' : 'block';
+  }
+  function updateCover(t, url) {
+    if (!url) { t.coverEl.removeAttribute('src'); return; }
+    if (t.coverEl.getAttribute('src') !== url) t.coverEl.src = url;
+  }
+  function updateTileInfo(t, r, skipStream) {
+    t.room = r;
+    t.el.querySelector('.nm').textContent = r.name || '';
+    t.el.querySelector('.ti').textContent = r.title || '';
+    updateCover(t, r.cover || '');
+    if (r.live) {
+      t.el.classList.add('live');
+      t.el.classList.remove('offline');
+      if (!t.streaming && !skipStream) startStream(t);
+    } else {
+      t.el.classList.remove('live');
+      t.el.classList.add('offline');
+      if (t.streaming) stopStream(t);
+      var main = r.round ? '轮播中（非直播）' : '未开播';
+      t.el.querySelector('.ov-main').textContent = main;
+      var sub = r.round
+        ? 'B站轮播没有公开直播流；开播后这里会自动播放'
+        : '开播后自动播放';
+      t.el.querySelector('.ov-sub').textContent = sub;
+      var rb = t.el.querySelector('.round-btn');
+      if (rb) {
+        rb.style.display = r.round ? 'inline-block' : 'none';
+        if (r.round) rb.href = 'https://live.bilibili.com/' + r.room_id;
+      }
+      setStatus(t, r.round ? '轮播中' : '未开播');
+    }
+  }
+  function addTile(room) {
+    if (tiles.has(room.mid)) return tiles.get(room.mid);
+    var el = document.createElement('div');
+    el.className = 'tile offline';
+    el.dataset.mid = room.mid;
+    el.innerHTML =
+      '<div class="wrap">' +
+        '<video playsinline muted></video>' +
+        '<img class="cover" alt="">' +
+        '<div class="overlay"><div class="ov-main">未开播</div><small class="ov-sub"></small>' +
+          '<a class="round-btn" target="_blank" rel="noopener">↗ 在新标签页看轮播（B站）</a></div>' +
+      '</div>' +
+      '<div class="tile-head">' +
+        '<span class="dot"></span>' +
+        '<span class="nm"></span>' +
+        '<span class="ti"></span>' +
+        '<span class="st"></span>' +
+        '<span class="ctl">' +
+          '<button class="mute" title="静音 / 取消静音">🔇</button>' +
+          '<input class="vol" type="range" min="0" max="100" value="80" title="音量">' +
+          '<button class="focus" title="放大占满（双击标题栏也可）">⛶</button>' +
+          '<button class="close" title="关闭这个画面">✕</button>' +
+        '</span>' +
+      '</div>' +
+      '<div class="resize" title="拖动缩放画面"></div>';
+    stage.appendChild(el);
+    var t = {
+      room: room, el: el,
+      video: el.querySelector('video'), coverEl: el.querySelector('.cover'),
+      player: null, muted: true, vol: 0.8, streaming: false,
+      retryTimer: null, retryCount: 0,
+      rect: { x: 0, y: 0, w: 1, h: 1 }, prevRect: null, focused: false, closed: false
+    };
+    tiles.set(room.mid, t);
+    bindTileEvents(t);
+    updateTileInfo(t, room);
+    applyLayout(layoutMode === 'custom' ? 'auto' : layoutMode);
+    updateEmpty();
+    updateMasterBtn();
+    renderAddMenu();
+    return t;
+  }
+  function closeTile(t) {
+    t.closed = true;
+    stopStream(t);
+    dismissed.add(t.room.mid);
+    try { t.el.remove(); } catch (e) {}
+    tiles.delete(t.room.mid);
+    updateEmpty();
+    updateMasterBtn();
+    renderAddMenu();
+  }
+
+  // ------------------------------------------------------------ 播放
+  function applyAudio(t) {
+    t.video.muted = !!t.muted;
+    t.video.volume = Math.max(0, Math.min(1, t.vol));
+    var btn = t.el.querySelector('.mute');
+    btn.textContent = t.muted ? '🔇' : '🔊';
+    t.el.classList.toggle('unmuted', !t.muted);
+  }
+  function tryPlay(t) {
+    if (!t.video || t.closed) return;
+    try {
+      var p = t.video.play();
+      if (p && p.catch) p.catch(function () {});
+    } catch (e) {}
+  }
+  function stopStream(t) {
+    clearTimeout(t.retryTimer);
+    t.retryTimer = null;
+    t.streaming = false;
+    if (t.player) {
+      try { t.player.pause(); } catch (e) {}
+      try { t.player.unload(); } catch (e) {}
+      try { t.player.detachMediaElement(); } catch (e) {}
+      try { t.player.destroy(); } catch (e) {}
+      t.player = null;
+    }
+    try { t.video.removeAttribute('src'); t.video.load(); } catch (e) {}
+  }
+  function reconnect(t) {
+    if (t.closed || !t.room.live) return;
+    stopStream(t);
+    setStatus(t, '重连中…');
+    clearTimeout(t.retryTimer);
+    var delay = Math.min(6000, 1500 + (t.retryCount++) * 1200);
+    t.retryTimer = setTimeout(async function () {
+      if (t.closed) return;
+      try {
+        var data = await api('/multiview/rooms');
+        var r = (data.rooms || []).find(function (x) { return x.mid === t.room.mid; });
+        if (r) updateTileInfo(t, r, true);
+        if (t.room.live) startStream(t);
+      } catch (e) { reconnect(t); }
+    }, delay);
+  }
+  async function startStream(t) {
+    if (t.closed || !t.room.live) return;
+    stopStream(t);
+    t.streaming = true;
+    setStatus(t, '连接中…');
+    var info;
+    try {
+      info = await api('/multiview/stream?room_id=' + encodeURIComponent(t.room.room_id));
+    } catch (e) {
+      setStatus(t, '取流失败');
+      reconnect(t);
+      return;
+    }
+    if (t.closed || !t.streaming) return;
+    if (!info || !info.ok) {
+      setStatus(t, (info && info.message) || '无法播放');
+      if (info && info.live === false) {
+        t.streaming = false;
+        return;
+      }
+      reconnect(t);
+      return;
+    }
+    if (!window.mpegts) { setStatus(t, '缺少 mpegts.js'); return; }
+    try {
+      var player = mpegts.createPlayer({ type: 'flv', isLive: true, url: info.url }, {
+        enableWorker: false,
+        enableStashBuffer: false,
+        liveBufferLatencyChasing: true,
+        autoCleanupSourceBuffer: true,
+        lazyLoad: false
+      });
+      t.player = player;
+      player.attachMediaElement(t.video);
+      player.on(mpegts.Events.ERROR, function (type, detail) {
+        if (t.closed || !t.streaming) return;
+        console.warn('[mpegts] error', t.room.name, type, detail);
+        if (!t.room.live) return;
+        setStatus(t, '重连中…');
+        reconnect(t);
+      });
+      player.on(mpegts.Events.MEDIA_INFO, function () {
+        t.retryCount = 0;
+        setStatus(t, '播放中');
+      });
+      player.load();
+      applyAudio(t);
+      var p = player.play();
+      if (p && p.catch) p.catch(function () {});
+      tryPlay(t);
+      setStatus(t, '播放中');
+    } catch (e) {
+      console.warn('[startStream]', e);
+      setStatus(t, '播放出错');
+      reconnect(t);
+    }
+  }
+
+  // ------------------------------------------------------------ 音频
+  function updateMasterBtn() {
+    var list = Array.from(tiles.values());
+    var anyOn = list.some(function (t) { return !t.muted; });
+    var btn = $('#btnMaster');
+    btn.textContent = anyOn ? '🔇 一键静音' : '🔊 一键有声';
+    btn.classList.toggle('on', anyOn);
+  }
+  function setAllMuted(mute) {
+    tiles.forEach(function (t) {
+      t.muted = mute;
+      applyAudio(t);
+      if (!mute) tryPlay(t);
+    });
+    updateMasterBtn();
+    toast(mute ? '已关闭全部声音' : '已开启全部声音');
+  }
+
+  // ------------------------------------------------------------ 拖动 / 缩放
+  function bindTileEvents(t) {
+    var head = t.el.querySelector('.tile-head');
+    var resize = t.el.querySelector('.resize');
+    // 头部里的按钮/滑块不触发拖动
+    head.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0) return;
+      if (e.target.closest('button,input')) return;
+      startTileDrag(t, e, false);
+    });
+    head.addEventListener('dblclick', function (e) {
+      if (e.target.closest('button,input')) return;
+      toggleFocus(t);
+    });
+    t.el.querySelector('.focus').addEventListener('click', function (e) {
+      e.stopPropagation(); toggleFocus(t);
+    });
+    t.el.querySelector('.close').addEventListener('click', function (e) {
+      e.stopPropagation(); closeTile(t);
+    });
+    t.el.querySelector('.mute').addEventListener('click', function (e) {
+      e.stopPropagation();
+      t.muted = !t.muted;
+      applyAudio(t);
+      if (!t.muted) tryPlay(t);
+      updateMasterBtn();
+    });
+    t.el.querySelector('.vol').addEventListener('input', function (e) {
+      e.stopPropagation();
+      t.vol = Math.max(0, Math.min(1, Number(e.target.value) / 100));
+      t.video.volume = t.vol;
+    });
+    t.el.querySelector('.vol').addEventListener('pointerdown', function (e) { e.stopPropagation(); });
+    resize.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      startTileDrag(t, e, true);
+    });
+  }
+  function startTileDrag(t, e, isResize) {
+    var el = t.el;
+    var target = e.currentTarget;
+    el.classList.add('dragging');
+    el.style.zIndex = String(++zseq + 1000);
+    if (t.focused) { t.focused = false; el.classList.remove('focused'); }
+    var startX = e.clientX, startY = e.clientY;
+    var sw = stage.clientWidth || 1, sh = stage.clientHeight || 1;
+    var r0 = { x: t.rect.x, y: t.rect.y, w: t.rect.w, h: t.rect.h };
+    try { target.setPointerCapture(e.pointerId); } catch (err) {}
+    function onMove(ev) {
+      var dx = (ev.clientX - startX) / sw, dy = (ev.clientY - startY) / sh;
+      var r;
+      if (!isResize) {
+        r = {
+          x: Math.min(Math.max(0, r0.x + dx), 1 - r0.w),
+          y: Math.min(Math.max(0, r0.y + dy), 1 - r0.h),
+          w: r0.w, h: r0.h
+        };
+      } else {
+        r = {
+          x: r0.x, y: r0.y,
+          w: Math.min(Math.max(0.12, r0.w + dx), 1 - r0.x),
+          h: Math.min(Math.max(0.12, r0.h + dy), 1 - r0.y)
+        };
+      }
+      setRect(t, r);
+    }
+    function onUp() {
+      el.classList.remove('dragging');
+      clearLayoutHighlight();
+      try { target.releasePointerCapture(e.pointerId); } catch (err) {}
+      target.removeEventListener('pointermove', onMove);
+      target.removeEventListener('pointerup', onUp);
+      target.removeEventListener('pointercancel', onUp);
+    }
+    target.addEventListener('pointermove', onMove);
+    target.addEventListener('pointerup', onUp);
+    target.addEventListener('pointercancel', onUp);
+  }
+  function toggleFocus(t) {
+    if (t.focused) {
+      t.focused = false;
+      t.el.classList.remove('focused');
+      setRect(t, t.prevRect || { x: 0, y: 0, w: 0.5, h: 0.5 });
+      return;
+    }
+    tiles.forEach(function (o) {
+      if (o !== t && o.focused) {
+        o.focused = false;
+        o.el.classList.remove('focused');
+        setRect(o, o.prevRect || { x: 0, y: 0, w: 0.5, h: 0.5 });
+      }
+    });
+    t.prevRect = { x: t.rect.x, y: t.rect.y, w: t.rect.w, h: t.rect.h };
+    t.focused = true;
+    t.el.classList.add('focused');
+    t.el.style.zIndex = String(++zseq + 1000);
+    setRect(t, { x: 0, y: 0, w: 1, h: 1 });
+    clearLayoutHighlight();
+  }
+
+  // ------------------------------------------------------------ 房间刷新 / 添加菜单
+  function renderAddMenu() {
+    var menu = $('#addMenu');
+    if (!menu.classList.contains('open')) return;
+    var html = '';
+    rooms.forEach(function (r) {
+      var has = tiles.has(r.mid);
+      var st = r.live ? (r.title || '直播中') : (r.round ? '轮播中' : '未开播');
+      html += '<div class="row">' +
+        '<span class="rd' + (r.live ? ' live' : '') + '"></span>' +
+        '<span class="rn">' + escapeHtml(r.name) + ' · ' + escapeHtml(st) + '</span>' +
+        '<button data-mid="' + escapeHtml(r.mid) + '"' + (has || !r.room_id ? ' disabled' : '') + '>' + (has ? '已在画面' : '加入画面') + '</button>' +
+        '</div>';
+    });
+    if (!html) html = '<div class="row"><span class="rn">没有被监控的 UP</span></div>';
+    menu.innerHTML = html;
+    qsAll('button[data-mid]', menu).forEach(function (b) {
+      b.addEventListener('click', function () {
+        var r = rooms.find(function (x) { return x.mid === b.dataset.mid; });
+        if (!r) return;
+        dismissed.delete(r.mid);
+        addTile(r);
+        menu.classList.remove('open');
+        menu.style.display = 'none';
+      });
+    });
+  }
+  function escapeHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  async function refreshRooms(silent) {
+    var data;
+    try {
+      data = await api('/multiview/rooms');
+    } catch (e) {
+      if (!silent) toast('刷新失败: ' + e.message);
+      return;
+    }
+    rooms = data.rooms || [];
+    rooms.forEach(function (r) { if (!r.live) dismissed.delete(r.mid); });
+    tiles.forEach(function (t) {
+      var r = rooms.find(function (x) { return x.mid === t.room.mid; });
+      if (r) updateTileInfo(t, r);
+    });
+    if ($('#chkAuto').checked) {
+      rooms.forEach(function (r) {
+        if (r.live && r.room_id && !tiles.has(r.mid) && !dismissed.has(r.mid)) addTile(r);
+      });
+    }
+    updateEmpty();
+    renderAddMenu();
+    if (!silent && !tiles.size) toast('当前没有在播的 UP');
+  }
+
+  // ------------------------------------------------------------ 初始化
+  function initTop() {
+    qsAll('#layoutBtns button').forEach(function (b) {
+      b.addEventListener('click', function () { applyLayout(b.dataset.layout); });
+    });
+    $('#btnMaster').addEventListener('click', function () {
+      var anyOn = Array.from(tiles.values()).some(function (t) { return !t.muted; });
+      setAllMuted(anyOn);
+    });
+    $('#btnAdd').addEventListener('click', function (e) {
+      e.stopPropagation();
+      var menu = $('#addMenu');
+      var open = menu.classList.contains('open');
+      menu.classList.toggle('open', !open);
+      menu.style.display = open ? 'none' : 'block';
+      renderAddMenu();
+    });
+    document.addEventListener('click', function (e) {
+      var menu = $('#addMenu');
+      if (menu.classList.contains('open') && !e.target.closest('#addMenu') && !e.target.closest('#btnAdd')) {
+        menu.classList.remove('open');
+        menu.style.display = 'none';
+      }
+    });
+    $('#btnFull').addEventListener('click', function () {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen().catch(function () { toast('浏览器不允许全屏'); });
+      } else {
+        document.exitFullscreen().catch(function () {});
+      }
+    });
+    window.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') {
+        document.querySelectorAll('.tile.focused').forEach(function (el) {
+          el.classList.remove('focused');
+        });
+      }
+    });
+  }
+  async function init() {
+    initTop();
+    await refreshRooms(true);
+    if (!tiles.size && rooms.length) {
+      rooms.forEach(function (r) { if (r.room_id) addTile(r); });
+      applyLayout('auto');
+    }
+    updateMasterBtn();
+    updateEmpty();
+    refreshTimer = setInterval(function () { refreshRooms(true); }, 15000);
+  }
+  init();
+})();
+</script>
+</body>
+</html>
