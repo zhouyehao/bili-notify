@@ -271,6 +271,11 @@ class Monitor:
             if not pics:
                 text += "\n" + x["url"]
             self.emit(text, "dynamic", images=pics[:6])
+            # 视频投稿动态已推过，记下 bvid 时间，避免投稿接口稍后再推一遍
+            if x.get("bvid") and int(x.get("ts") or 0) > 0:
+                vids = self.state.setdefault("videos", {})
+                if mid in vids and int(x["ts"]) > int(vids.get(mid) or 0):
+                    vids[mid] = int(x["ts"])
             time.sleep(1.0)
         if fresh:
             seen_map[mid] = ([x["id"] for x in res] + seen)[:40]

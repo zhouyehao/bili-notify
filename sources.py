@@ -74,28 +74,74 @@ def fetch_live(mid, room_id=None):
 
 
 # ---------- B站 新投稿 ----------
+def _parse_arc_list(arr):
+    out = []
+    for a in arr or []:
+        bvid = a.get("bvid")
+        if not bvid:
+            continue
+        out.append({
+            "bvid": bvid,
+            "title": a.get("title") or "",
+            "pubdate": int(a.get("pubdate") or a.get("ctime") or 0),
+        })
+    return out
+
+
+_VIDEOS_BLOCK_UNTIL = [0.0]  # 投稿接口 412 后的冷却截止时间（避免连续触发风控）
+
+
 def fetch_videos(mid, ps=8):
-    """返回 [{"bvid","title","pubdate"}]，新→旧；失败返回 {"error":...}"""
+    """返回 [{"bvid","title","pubdate"}]，新→旧；失败返回 {"error":...}
+
+    主接口 x/series/recArchivesByKeywords 偶尔 412（风控），改为：
+    主接口一次 -> 失败则用 WBI 签名的 x/space/wbi/arc/search 兜底；
+    若两个都被 412，则进入冷却期，冷却期内直接返回 error 不再发请求。
+    """
+    now = time.time()
+    if now < _VIDEOS_BLOCK_UNTIL[0]:
+        return {"error": "投稿接口冷却中（风控 412），%d 秒后重试" %
+                int(_VIDEOS_BLOCK_UNTIL[0] - now)}
     last_err = "unknown"
-    for attempt in range(2):
+    ref = "https://space.bilibili.com/%s/video" % mid
+    try:
+        d = _bili.get_json(
+            "https://api.bilibili.com/x/series/recArchivesByKeywords?"
+            "mid=%s&keywords=&ps=%s&pn=1" % (mid, ps), referer=ref)
+        if d.get("code") == 0:
+            return _parse_arc_list((d.get("data") or {}).get("archives"))
+        last_err = "code=%s %s" % (d.get("code"), d.get("message"))
+    except Exception as e:  # noqa: BLE001
+        last_err = repr(e)
+    if "412" not in last_err:
+        # 非风控错误，稍等再试一次主接口
+        time.sleep(4)
         try:
             d = _bili.get_json(
                 "https://api.bilibili.com/x/series/recArchivesByKeywords?"
-                "mid=%s&keywords=&ps=%s&pn=1" % (mid, ps),
-                referer="https://space.bilibili.com/%s/video" % mid)
-            if d.get("code") != 0:
-                last_err = "code=%s %s" % (d.get("code"), d.get("message"))
-            else:
-                arr = (d.get("data") or {}).get("archives") or []
-                return [{
-                    "bvid": a.get("bvid"),
-                    "title": a.get("title") or "",
-                    "pubdate": int(a.get("pubdate") or 0),
-                } for a in arr]
+                "mid=%s&keywords=&ps=%s&pn=1" % (mid, ps), referer=ref)
+            if d.get("code") == 0:
+                return _parse_arc_list((d.get("data") or {}).get("archives"))
+            last_err = "code=%s %s" % (d.get("code"), d.get("message"))
         except Exception as e:  # noqa: BLE001
             last_err = repr(e)
-        if attempt == 0:
-            time.sleep(8)
+    # WBI 签名兜底：空间投稿列表
+    try:
+        d = _bili.signed_get(
+            "https://api.bilibili.com/x/space/wbi/arc/search",
+            {"mid": mid, "ps": ps, "pn": 1, "order": "pubdate", "tid": 0},
+            referer=ref)
+        if isinstance(d, dict) and d.get("code") == 0:
+            arr = ((d.get("data") or {}).get("list") or {}).get("vlist") or []
+            res = _parse_arc_list(arr)
+            _VIDEOS_BLOCK_UNTIL[0] = 0.0
+            return res
+        if isinstance(d, dict):
+            last_err = "code=%s %s" % (d.get("code"), d.get("message"))
+    except Exception as e:  # noqa: BLE001
+        last_err = repr(e)
+    if "412" in last_err or "风控" in last_err:
+        _VIDEOS_BLOCK_UNTIL[0] = time.time() + 900
     return {"error": last_err}
 
 
@@ -166,8 +212,10 @@ def _fetch_dynamics_polymer(mid, limit=12):
             major = dyn.get("major") or {}
             url = "https://t.bilibili.com/%s" % it.get("id_str")
             pics = []
+            bvid = ""
             if major.get("archive"):
                 a = major["archive"]
+                bvid = a.get("bvid") or ""
                 text = "[视频] " + (a.get("title") or text)
                 url = "https://www.bilibili.com/video/%s" % a.get("bvid")
                 if a.get("cover"):
@@ -192,6 +240,7 @@ def _fetch_dynamics_polymer(mid, limit=12):
                 "text": text,
                 "url": url,
                 "pics": pics,
+                "bvid": bvid,
             })
         return out
     except Exception as e:  # noqa: BLE001
